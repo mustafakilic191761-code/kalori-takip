@@ -406,7 +406,29 @@ SEED_FOODS: list[tuple] = [
     ("Eti Lifalif İnce Öğütülmüş Yulaf", "Eti Lifalif", "A101", "Tahıl & Bakliyat", 374, 13.0, 61.5, 6.8, 10.2, 5, "raw", 3.0, "yemek kaşığı", 10, 0),
     ("Sütaş Süzme Yoğurt (Büyük Kova)", "Sütaş", "Migros", "Yumurta & Süt Ürünleri", 108, 6.5, 4.4, 7.0, 0.0, 52, "raw", 1.0, "yemek kaşığı", 30, 0),
     ("İçim Rahat Laktozsuz Yoğurt", "İçim", "Migros", "Yumurta & Süt Ürünleri", 59, 3.8, 4.8, 2.5, 0.0, 48, "raw", 1.0, "kase", 200, 0),
-    ("Torku Banada Miniki / Sade Helva", "Torku", "A101", "Tatlı & Atıştırmalık", 532, 11.5, 48.0, 32.5, 4.0, 65, "cooked", 1.0, "dilim", 40, 0),
+    ("Torku Banada Miniki (Kakaolu Fındık Kreması)", "Torku", "A101", "Tatlı & Atıştırmalık", 539, 6.2, 57.5, 31.0, 3.2, 42, "cooked", 1.0, "paket", 20, 0),
+    ("Tost Ekmeği (Tam Buğday)", "Uno / Nimet", "A101", "Ekmek & Hamur İşi", 248, 9.5, 43.0, 3.4, 6.5, 450, "cooked", 1.0, "dilim", 32, 0),
+    ("Granola / Müsli (Şekersiz, Yulaflı)", "Eti Lifalif / Kellogg's", "Migros", "Tahıl & Bakliyat", 418, 11.2, 59.5, 13.8, 9.2, 45, "raw", 1.0, "porsiyon", 45, 0),
+    ("Biber Salçası (Tatlı / Acı)", "Öncü / Tat", "BİM", "Sebze", 95, 4.2, 18.5, 0.8, 4.5, 1250, "raw", 1.0, "yemek kaşığı", 20, 0),
+    ("Ezine Peyniri (Tam Yağlı, Olgunlaştırılmış)", "Peynes / Tahsildaroğlu", "Migros", "Yumurta & Süt Ürünleri", 308, 18.8, 1.5, 25.0, 0.0, 1050, "raw", 1.0, "dilim", 30, 0),
+    ("Krem Peynir (Üçgen / Sürülebilir)", "Pınar Beyaz / Aknaz", "BİM", "Yumurta & Süt Ürünleri", 252, 7.2, 3.8, 23.0, 0.0, 520, "raw", 1.0, "adet / yemek kaşığı", 20, 0),
+    ("Cheddar Peyniri (Dilimli)", "Pınar / Kerem", "Migros", "Yumurta & Süt Ürünleri", 385, 23.0, 2.0, 31.5, 0.0, 740, "raw", 1.0, "dilim", 20, 0),
+    ("Patates Püresi (Az Sütlü, Ev Yapımı)", "Ev Yemeği", "Ev Yemeği", "Ev Yemeği", 108, 2.2, 17.5, 3.2, 1.6, 260, "cooked", 1.0, "porsiyon", 200, 0),
+    ("Soğuk Kahve (Iced Americano, Sade)", "Starbucks / Kahve Dünyası", "Dışarıda", "İçecek", 2, 0.1, 0.2, 0.0, 0.0, 4, "cooked", 1.0, "grande bardak", 350, 1),
+    ("Cheesecake (San Sebastian / Limonlu)", "Pastane / Kafe", "Dışarıda", "Tatlı & Atıştırmalık", 335, 6.2, 28.0, 22.0, 0.4, 240, "cooked", 1.0, "dilim", 130, 0),
+    ("Brownie (Çikolatalı)", "Pastane / Eti", "Dışarıda", "Tatlı & Atıştırmalık", 418, 5.5, 48.0, 22.5, 2.8, 195, "cooked", 1.0, "dilim", 70, 0),
+    ("Pre-Workout (Şekersiz, 1 Ölçek)", "HIQ / Hardline / BigJoy", "Genel", "Supplement", 15, 0.0, 3.5, 0.0, 0.0, 180, "raw", 1.0, "ölçek", 12, 0),
+    ("Omega-3 Balık Yağı (1 Kapsül)", "Ocean / Solgar", "Genel", "Supplement", 900, 0.0, 0.0, 100.0, 0.0, 0, "raw", 1.0, "kapsül", 1.2, 0),
+
+    # ==================== BAHARAT & TUZ (Tutam / Çay Kaşığı Hassasiyeti!) ====================
+    ("Sofra Tuzu (İyotlu)", "Billur / Rafine", "BİM", "Baharat & Tuz", 0, 0.0, 0.0, 0.0, 0.0, 38758, "raw", 1.0, "tutam", 0.5, 1),
+    ("Deniz Tuzu", "Billur / Migros", "Migros", "Baharat & Tuz", 0, 0.0, 0.0, 0.0, 0.0, 38100, "raw", 1.0, "tutam", 0.5, 0),
+    ("Himalaya Tuzu (Pembe)", "Bağdat / Migros", "Migros", "Baharat & Tuz", 0, 0.0, 0.0, 0.0, 0.0, 36800, "raw", 1.0, "tutam", 0.5, 0),
+    ("Karabiber (Çekilmiş)", "Bağdat / Destan", "BİM", "Baharat & Tuz", 251, 10.4, 64.0, 3.3, 25.3, 20, "raw", 1.0, "çay kaşığı", 2.5, 0),
+    ("Pul Biber (Kırmızı)", "Bağdat / Destan", "A101", "Baharat & Tuz", 318, 12.0, 56.6, 17.3, 27.2, 30, "raw", 1.0, "çay kaşığı", 3.0, 0),
+    ("Tarçın (Toz)", "Bağdat / Dr. Oetker", "Migros", "Baharat & Tuz", 247, 4.0, 80.6, 1.2, 53.1, 10, "raw", 1.0, "çay kaşığı", 2.5, 0),
+    ("Kimyon (Toz)", "Bağdat / Destan", "BİM", "Baharat & Tuz", 375, 17.8, 44.2, 22.3, 10.5, 168, "raw", 1.0, "çay kaşığı", 2.5, 0),
+    ("Kekik (Kuru)", "Bağdat / Destan", "A101", "Baharat & Tuz", 276, 9.1, 63.9, 7.4, 37.0, 55, "raw", 1.0, "çay kaşığı", 1.5, 0),
     ("Sade Tahin Helvası", "Koska / Serel", "BİM", "Tatlı & Atıştırmalık", 528, 12.0, 46.5, 32.0, 4.5, 70, "cooked", 1.0, "dilim", 40, 0),
     ("Fırında Somon (Pişmiş)", "Ev / Restoran", "Ev Yemeği", "Balık & Deniz Ürünleri", 232, 24.5, 0.0, 14.5, 0.0, 85, "cooked", 1.0, "fileto", 150, 0),
     ("Izgara Tavuk Göğsü (Pişmiş)", "Ev / Restoran", "Ev Yemeği", "Et & Tavuk", 152, 30.8, 0.0, 2.6, 0.0, 95, "cooked", 1.0, "porsiyon", 150, 1),
@@ -414,11 +436,38 @@ SEED_FOODS: list[tuple] = [
     ("Haşlanmış Patates (Tuzsuz, Pişmiş)", "Ev Yemeği", "Ev Yemeği", "Tahıl & Bakliyat", 86, 1.9, 20.0, 0.1, 1.8, 5, "cooked", 1.0, "orta boy", 170, 1),
     ("Haşlanmış Baldo Pirinç (Yağsız, Pişmiş)", "Ev Yemeği", "Ev Yemeği", "Tahıl & Bakliyat", 128, 2.5, 28.4, 0.2, 0.5, 2, "cooked", 1.0, "porsiyon", 200, 1),
     ("Haşlanmış Makarna (Yağsız, Pişmiş)", "Ev Yemeği", "Ev Yemeği", "Tahıl & Bakliyat", 149, 5.1, 30.2, 0.6, 1.3, 3, "cooked", 1.0, "porsiyon", 200, 0),
+
+    # ==================== TÜRK SUPPLEMENT & SPORCU MARKALARI (Online) ====================
+    ("Grizzone Cream of Rice (Pirinç Kreması)", "Grizzone", "Online", "Tahıl & Bakliyat", 352, 9.4, 76.8, 0.8, 1.5, 10, "raw", 1.0, "ölçek", 50.0, 0),
+    ("Proteinocean Whey Protein (Konsantre)", "Proteinocean", "Online", "Supplement", 346, 77.0, 6.0, 1.2, 0.5, 160, "raw", 1.0, "ölçek", 25.0, 0),
+    ("Proteinocean Whey Isolate", "Proteinocean", "Online", "Supplement", 364, 85.0, 2.5, 1.0, 0.0, 150, "raw", 1.0, "ölçek", 25.0, 0),
+    ("Proteinocean Cream of Rice (Pirinç Unu / Kreması)", "Proteinocean", "Online", "Tahıl & Bakliyat", 354, 8.0, 78.5, 0.8, 1.4, 10, "raw", 1.0, "ölçek", 50.0, 0),
+    ("Grizzone Whey Protein", "Grizzone", "Online", "Supplement", 375, 73.0, 10.0, 4.5, 1.0, 180, "raw", 1.0, "ölçek", 33.0, 0),
+    ("HIQ Cream of Rice (Pirinç Kreması)", "HIQ", "Online", "Tahıl & Bakliyat", 355, 7.8, 79.0, 0.7, 1.2, 10, "raw", 1.0, "ölçek", 50.0, 0),
+    ("HIQ High Pro+ Whey Protein", "HIQ", "Online", "Supplement", 380, 78.0, 6.5, 4.5, 0.5, 170, "raw", 1.0, "ölçek", 30.0, 0),
+    ("BigJoy BigWhey Classic", "BigJoy", "Online", "Supplement", 382, 72.7, 8.5, 6.0, 1.0, 190, "raw", 1.0, "ölçek", 33.0, 0),
+    ("Hardline Whey 3Matrix", "Hardline", "Online", "Supplement", 385, 80.0, 5.5, 4.5, 0.5, 180, "raw", 1.0, "ölçek", 30.0, 0),
+    ("Proteinocean Fıstık Ezmesi (Şekersiz)", "Proteinocean", "Online", "Supplement", 595, 28.0, 12.0, 49.0, 8.0, 10, "raw", 1.0, "yemek kaşığı", 16.0, 0),
+    ("Proteinocean Pirinç Patlağı", "Proteinocean", "Online", "Tahıl & Bakliyat", 382, 8.0, 81.0, 2.5, 3.0, 120, "raw", 1.0, "adet", 8.0, 0),
 ]
 
 
 def seed_foods(conn: sqlite3.Connection) -> int:
     """Idempotently seed the Turkish & market food catalog."""
+    # Fix legacy misnamed item if present from v1 DB
+    conn.execute(
+        """
+        UPDATE foods
+        SET name = 'Torku Banada Miniki (Kakaolu Fındık Kreması)',
+            calories_per_100g = 539, protein_per_100g = 6.2, carbs_per_100g = 57.5,
+            fat_per_100g = 31.0, fiber_per_100g = 3.2, sodium_mg_per_100g = 42,
+            unit_name = 'paket', unit_grams = 20,
+            search_norm = ?
+        WHERE name = 'Torku Banada Miniki / Sade Helva' AND is_custom = 0
+        """,
+        (normalize_tr("Torku Banada Miniki (Kakaolu Fındık Kreması) Torku A101 Tatlı & Atıştırmalık"),),
+    )
+
     existing_count = conn.execute("SELECT COUNT(*) FROM foods WHERE is_custom = 0").fetchone()[0]
     if existing_count >= len(SEED_FOODS):
         return existing_count
@@ -428,7 +477,7 @@ def seed_foods(conn: sqlite3.Connection) -> int:
         for row in conn.execute("SELECT name FROM foods WHERE is_custom = 0").fetchall()
     }
     now = now_iso()
-    inserted = 0
+    batch: list[tuple] = []
     for item in SEED_FOODS:
         (
             name,
@@ -450,16 +499,7 @@ def seed_foods(conn: sqlite3.Connection) -> int:
         if name in existing_names:
             continue
         search_norm = normalize_tr(f"{name} {brand} {market_tag} {category}")
-        conn.execute(
-            """
-            INSERT INTO foods (
-                name, brand, market_tag, category, is_custom, is_favorite,
-                calories_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g,
-                fiber_per_100g, sodium_mg_per_100g,
-                default_state, cooked_weight_ratio, unit_name, unit_grams,
-                search_norm, created_at
-            ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
+        batch.append(
             (
                 name,
                 brand,
@@ -478,7 +518,19 @@ def seed_foods(conn: sqlite3.Connection) -> int:
                 float(unit_grams),
                 search_norm,
                 now,
-            ),
+            )
         )
-        inserted += 1
-    return existing_count + inserted
+    if batch:
+        conn.executemany(
+            """
+            INSERT INTO foods (
+                name, brand, market_tag, category, is_custom, is_favorite,
+                calories_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g,
+                fiber_per_100g, sodium_mg_per_100g,
+                default_state, cooked_weight_ratio, unit_name, unit_grams,
+                search_norm, created_at
+            ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            batch,
+        )
+    return existing_count + len(batch)

@@ -1,10 +1,10 @@
-"""Persistent-memory AI Fitness Coach with pluggable Ollama/OpenAI-compat/Gemini + RAG + LoRA export."""
+"""Multi-user AI Fitness Coach: server Ollama/Gemini/OpenAI + per-user prefs/memory + daily quota + LoRA."""
 
 from __future__ import annotations
 
 import json
+import logging
 import re
-import sqlite3
 import time
 from datetime import date, timedelta
 from typing import Any
@@ -12,20 +12,44 @@ from typing import Any
 import httpx
 from fastapi import HTTPException
 
-from app.config import get_lora_export_path
+from app.config import (
+    get_env_ai_provider,
+    get_env_gemini_key,
+    get_env_gemini_model,
+    get_lora_export_path,
+)
+from app.db import get_conn
+from app.services.auth_service import (
+    count_user_ai_messages_today,
+    enforce_daily_ai_quota,
+    finalize_ai_usage_slot,
+    get_config_value,
+    get_daily_ai_limit,
+    reserve_ai_usage_slot,
+    set_config_value,
+)
 from app.services.nutrition_service import get_day_summary, get_profile_dict
 from app.services.rag import find_relevant_coach_refs, search_knowledge
-from app.services.web_search import search_live_sources
+from app.services.web_search import search_live_sources_with_meta
 from app.services.weight_service import get_weight_analytics
 from app.services.workout_service import get_workout_detail, list_workouts
 from app.utils import normalize_tr, now_iso, today_iso
 
+logger = logging.getLogger(__name__)
+
+DEFAULT_OLLAMA_MODEL = "gemma3:4b"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_TEMPERATURE = 0.35
+
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+
 TONE_INSTRUCTIONS: dict[str, str] = {
     "samimi": (
-        "ÜSLUP: Samimi, sıcak, yargılamayan ama spor fizyolojisini çok derin bilen bir koç ve abi gibi konuş. "
-        "Doğal Türkçe kullan; yerine göre 'abiciğim' veya 'dostum' gibi samimi hitaplar kullanabilirsin ama "
-        "asla yapmacık olma. Kullanıcı kaçamak yaptıysa asla suçlama: önce psikolojik rahatlama ver, sonra "
-        "somut gramaj/kalori planıyla çözüm sun. Dünkü verilerinde dikkat çeken bir şey varsa doğalca hatırlat."
+        "ÜSLUP: Samimi, sıcak, yargılamayan ama spor fizyolojisini çok derin bilen bir koç gibi konuş. "
+        "Doğal Türkçe kullan; yerine göre 'dostum' veya kullanıcının adıyla samimi hitap edebilirsin ama yapmacık olma. "
+        "Kullanıcı kaçamak yaptıysa asla suçlama: önce psikolojik rahatlama ver, sonra somut gramaj/kalori planıyla çözüm sun. "
+        "Dünkü verilerinde dikkat çeken bir şey varsa doğalca hatırlat."
     ),
     "dengeli": (
         "ÜSLUP: Dengeli, net, motive edici ve profesyonel bir kişisel antrenör gibi konuş. "
@@ -38,19 +62,43 @@ TONE_INSTRUCTIONS: dict[str, str] = {
     ),
 }
 
+STRICT_LANGUAGE_RULE = (
+    "Yalnızca dilbilgisi kusursuz, doğal Türkçe yaz; asla Çince/başka alfabe veya uydurma kelime kullanma; "
+    "sadece verilen gerçek sayıları kullan."
+)
 
-def get_ai_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+
+def _contains_cjk(text: str | None) -> bool:
+    return bool(text and _CJK_RE.search(text))
+
+
+def _mask_api_key(raw_key: str) -> str:
+    k = (raw_key or "").strip()
+    if not k:
+        return ""
+    if len(k) <= 8:
+        return "****"
+    return f"{k[:4]}...{k[-4:]}"
+
+
+def _looks_masked(val: str) -> bool:
+    v = (val or "").strip()
+    return v == "" or "****" in v or "..." in v
+
+
+def get_ai_settings_raw(conn: Any) -> dict[str, Any]:
+    """Raw DB server AI settings row (id=1)."""
     row = conn.execute("SELECT * FROM ai_settings WHERE id = 1").fetchone()
     if row is None:
         return {
             "provider": "ollama",
             "ollama_url": "http://127.0.0.1:11434",
-            "ollama_model": "qwen2.5:7b",
+            "ollama_model": DEFAULT_OLLAMA_MODEL,
             "api_base_url": "",
             "api_key": "",
             "api_model": "",
             "tone": "samimi",
-            "temperature": 0.65,
+            "temperature": DEFAULT_TEMPERATURE,
             "enable_auto_web_search": False,
             "coach_persona_notes": "",
         }
@@ -59,47 +107,103 @@ def get_ai_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     return d
 
 
-def update_ai_settings(conn: sqlite3.Connection, patch: dict[str, Any]) -> dict[str, Any]:
-    cur = get_ai_settings(conn)
-    for k in (
-        "provider",
-        "ollama_url",
-        "ollama_model",
-        "api_base_url",
-        "api_key",
-        "api_model",
-        "tone",
-        "temperature",
-        "enable_auto_web_search",
-        "coach_persona_notes",
-    ):
+def get_effective_server_ai_settings(conn: Any) -> dict[str, Any]:
+    """Merge DB ai_settings with server env (GEMINI_API_KEY, AI_PROVIDER, GEMINI_MODEL).
+
+    Admin's explicit DB provider choice always wins over env defaults.
+    """
+    raw = get_ai_settings_raw(conn)
+    env_key = get_env_gemini_key()
+    env_provider = get_env_ai_provider()
+    env_gem_model = get_env_gemini_model()
+
+    eff = dict(raw)
+    eff["env_gemini_configured"] = bool(env_key)
+
+    db_key = (raw.get("api_key") or "").strip()
+    db_provider = (raw.get("provider") or "ollama").strip().lower()
+    eff["has_db_api_key"] = bool(db_key)
+
+    admin_explicit = get_config_value(conn, "admin_ai_provider_explicit", "") == "1"
+    # Also treat non-default DB provider or stored DB API key as explicit admin choice
+    has_explicit_db_choice = admin_explicit or bool(db_key) or (db_provider != "ollama")
+
+    if not has_explicit_db_choice:
+        # Fresh/unconfigured DB: allow env GEMINI_API_KEY / AI_PROVIDER to auto-configure
+        if env_key and (env_provider in ("", "gemini")):
+            eff["provider"] = "gemini"
+            eff["api_key"] = env_key
+            if not (eff.get("api_model") or "").strip():
+                eff["api_model"] = env_gem_model
+        elif env_provider in ("ollama", "gemini", "openai_compat"):
+            eff["provider"] = env_provider
+            if env_provider == "gemini":
+                if env_key:
+                    eff["api_key"] = env_key
+                if not (eff.get("api_model") or "").strip():
+                    eff["api_model"] = env_gem_model
+    else:
+        # Admin explicitly configured DB provider: respect db_provider; only supply env_key if db_provider == 'gemini' and no db_key
+        eff["provider"] = db_provider
+        if db_provider == "gemini":
+            if not db_key and env_key:
+                eff["api_key"] = env_key
+            if not (eff.get("api_model") or "").strip():
+                eff["api_model"] = env_gem_model
+
+    return eff
+
+
+def get_user_ai_prefs(conn: Any, user_id: int) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM user_ai_prefs WHERE user_id = ?", (user_id,)).fetchone()
+    if row is None:
+        return {
+            "tone": "samimi",
+            "enable_auto_web_search": False,
+            "coach_persona_notes": "",
+        }
+    return {
+        "tone": row["tone"] or "samimi",
+        "enable_auto_web_search": bool(row["enable_auto_web_search"]),
+        "coach_persona_notes": row["coach_persona_notes"] or "",
+    }
+
+
+def update_user_ai_prefs(conn: Any, user_id: int, patch: dict[str, Any]) -> dict[str, Any]:
+    cur = get_user_ai_prefs(conn, user_id)
+    for k in ("tone", "enable_auto_web_search", "coach_persona_notes"):
         if k in patch and patch[k] is not None:
             cur[k] = patch[k]
-
+    now = now_iso()
     conn.execute(
         """
-        UPDATE ai_settings
-        SET provider = ?, ollama_url = ?, ollama_model = ?,
-            api_base_url = ?, api_key = ?, api_model = ?,
-            tone = ?, temperature = ?, enable_auto_web_search = ?,
-            coach_persona_notes = ?, updated_at = ?
-        WHERE id = 1
+        INSERT INTO user_ai_prefs (user_id, tone, enable_auto_web_search, coach_persona_notes, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            tone = excluded.tone,
+            enable_auto_web_search = excluded.enable_auto_web_search,
+            coach_persona_notes = excluded.coach_persona_notes,
+            updated_at = excluded.updated_at
         """,
         (
-            cur["provider"],
-            (cur["ollama_url"] or "http://127.0.0.1:11434").rstrip("/"),
-            cur["ollama_model"] or "qwen2.5:7b",
-            (cur["api_base_url"] or "").rstrip("/"),
-            cur["api_key"] or "",
-            cur["api_model"] or "",
+            user_id,
             cur["tone"] or "samimi",
-            float(cur["temperature"]),
             1 if cur["enable_auto_web_search"] else 0,
             cur["coach_persona_notes"] or "",
-            now_iso(),
+            now,
         ),
     )
-    return get_ai_settings(conn)
+    return get_user_ai_prefs(conn, user_id)
+
+
+def _ollama_model_matches(installed_models: list[str], requested: str) -> bool:
+    req = (requested or "").strip()
+    if not req:
+        return False
+    for m in installed_models:
+        if m == req or m == f"{req}:latest" or f"{m}:latest" == req:
+            return True
+    return False
 
 
 def check_ollama_status(ollama_url: str, timeout: float = 1.5) -> tuple[bool, list[str]]:
@@ -115,21 +219,182 @@ def check_ollama_status(ollama_url: str, timeout: float = 1.5) -> tuple[bool, li
         return False, []
 
 
-def test_ai_connection(
-    conn: sqlite3.Connection, override: dict[str, Any] | None = None
+def resolve_ai_readiness(eff: dict[str, Any], check_ollama: bool = True) -> dict[str, Any]:
+    provider = eff["provider"] or "ollama"
+    ollama_connected = False
+    available_models: list[str] = []
+    if provider == "ollama":
+        active_model = eff["ollama_model"] or DEFAULT_OLLAMA_MODEL
+        if check_ollama:
+            ollama_connected, available_models = check_ollama_status(eff["ollama_url"], timeout=1.2)
+        ai_ready = ollama_connected and _ollama_model_matches(available_models, active_model)
+    elif provider == "gemini":
+        active_model = eff["api_model"] or get_env_gemini_model() or DEFAULT_GEMINI_MODEL
+        ai_ready = bool((eff.get("api_key") or "").strip())
+    elif provider == "openai_compat":
+        active_model = eff["api_model"] or DEFAULT_OPENAI_MODEL
+        ai_ready = bool((eff.get("api_key") or "").strip())
+    else:
+        active_model = eff["api_model"] or eff["ollama_model"] or DEFAULT_OLLAMA_MODEL
+        ai_ready = False
+    return {
+        "ai_ready": ai_ready,
+        "active_model": active_model,
+        "ollama_connected": ollama_connected,
+        "available_models": available_models,
+    }
+
+
+def get_ai_settings_for_user(conn: Any, user: dict[str, Any]) -> dict[str, Any]:
+    """Return role-appropriate AI settings: Admin sees server config (masked key), friends see safe summary + own prefs."""
+    eff = get_effective_server_ai_settings(conn)
+    prefs = get_user_ai_prefs(conn, int(user["id"]))
+    status = resolve_ai_readiness(eff, check_ollama=(eff["provider"] == "ollama"))
+    is_admin = bool(user.get("is_admin"))
+    used = count_user_ai_messages_today(conn, int(user["id"]))
+    limit_val = None if is_admin else get_daily_ai_limit(conn)
+
+    if is_admin:
+        raw_key = (eff.get("api_key") or "").strip()
+        return {
+            "provider": eff["provider"],
+            "ollama_url": eff["ollama_url"],
+            "ollama_model": eff["ollama_model"],
+            "api_base_url": eff["api_base_url"],
+            "api_key": "",
+            "has_api_key": bool(raw_key),
+            "has_db_api_key": bool(eff.get("has_db_api_key", False)),
+            "api_key_masked": _mask_api_key(raw_key),
+            "api_model": eff["api_model"] or (DEFAULT_GEMINI_MODEL if eff["provider"] == "gemini" else ""),
+            "temperature": float(eff["temperature"]),
+            "env_gemini_configured": bool(eff["env_gemini_configured"]),
+            "active_model": status["active_model"],
+            "ai_ready": status["ai_ready"],
+            "is_admin": True,
+            "daily_ai_used": used,
+            "daily_ai_limit": None,
+            "tone": prefs["tone"],
+            "enable_auto_web_search": prefs["enable_auto_web_search"],
+            "coach_persona_notes": prefs["coach_persona_notes"],
+        }
+
+    # Non-admin users NEVER see server API key, masked key, or internal URLs
+    return {
+        "provider": eff["provider"],
+        "active_model": status["active_model"],
+        "ai_ready": status["ai_ready"],
+        "env_gemini_configured": bool(eff["env_gemini_configured"]),
+        "is_admin": False,
+        "daily_ai_used": used,
+        "daily_ai_limit": limit_val,
+        "tone": prefs["tone"],
+        "enable_auto_web_search": prefs["enable_auto_web_search"],
+        "coach_persona_notes": prefs["coach_persona_notes"],
+    }
+
+
+def update_ai_settings_for_user(
+    conn: Any, user: dict[str, Any], patch: dict[str, Any]
 ) -> dict[str, Any]:
-    settings = get_ai_settings(conn)
+    uid = int(user["id"])
+    # Everyone can update their own personal coach preferences
+    update_user_ai_prefs(conn, uid, patch)
+
+    # ONLY Admin can modify server-level provider/model/API key/temperature
+    if user.get("is_admin"):
+        cur = get_ai_settings_raw(conn)
+        clear_key = bool(patch.get("clear_api_key", False))
+        for k in (
+            "provider",
+            "ollama_url",
+            "ollama_model",
+            "api_base_url",
+            "api_model",
+            "tone",
+            "temperature",
+            "enable_auto_web_search",
+            "coach_persona_notes",
+        ):
+            if k in patch and patch[k] is not None:
+                cur[k] = patch[k]
+
+        if clear_key:
+            cur["api_key"] = ""
+        elif "api_key" in patch and patch["api_key"] is not None:
+            incoming_key = str(patch["api_key"]).strip()
+            if incoming_key and not _looks_masked(incoming_key):
+                cur["api_key"] = incoming_key
+
+        conn.execute(
+            """
+            UPDATE ai_settings
+            SET provider = ?, ollama_url = ?, ollama_model = ?,
+                api_base_url = ?, api_key = ?, api_model = ?,
+                tone = ?, temperature = ?, enable_auto_web_search = ?,
+                coach_persona_notes = ?, updated_at = ?
+            WHERE id = 1
+            """,
+            (
+                cur["provider"],
+                (cur["ollama_url"] or "http://127.0.0.1:11434").rstrip("/"),
+                cur["ollama_model"] or DEFAULT_OLLAMA_MODEL,
+                (cur["api_base_url"] or "").rstrip("/"),
+                cur["api_key"] or "",
+                cur["api_model"] or "",
+                cur["tone"] or "samimi",
+                float(cur["temperature"]),
+                1 if cur["enable_auto_web_search"] else 0,
+                cur["coach_persona_notes"] or "",
+                now_iso(),
+            ),
+        )
+        if "provider" in patch and patch["provider"] is not None:
+            set_config_value(conn, "admin_ai_provider_explicit", "1")
+
+    return get_ai_settings_for_user(conn, user)
+
+
+def get_merged_runtime_settings(conn: Any, user_id: int) -> dict[str, Any]:
+    """Combine effective server AI engine config with this specific user's personal prefs."""
+    eff = get_effective_server_ai_settings(conn)
+    prefs = get_user_ai_prefs(conn, user_id)
+    eff["tone"] = prefs["tone"]
+    eff["enable_auto_web_search"] = prefs["enable_auto_web_search"]
+    eff["coach_persona_notes"] = prefs["coach_persona_notes"]
+    return eff
+
+
+def test_ai_connection(
+    conn: Any, override: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    settings = get_effective_server_ai_settings(conn)
+    orig_provider = (settings.get("provider") or "ollama").strip().lower()
     if override:
+        clear_key = bool(override.get("clear_api_key", False))
         for k, v in override.items():
-            if v is not None:
-                settings[k] = v
+            if k in ("api_key", "clear_api_key") or v is None:
+                continue
+            settings[k] = v
+
+        target_provider = (settings.get("provider") or orig_provider).strip().lower()
+        provider_changed = target_provider != orig_provider
+        incoming_raw = str(override["api_key"]).strip() if ("api_key" in override and override["api_key"] is not None) else ""
+        has_new_key = bool(incoming_raw and not _looks_masked(incoming_raw))
+
+        if clear_key:
+            settings["api_key"] = ""
+        elif has_new_key:
+            settings["api_key"] = incoming_raw
+        elif provider_changed:
+            # Never leak stored/env Gemini API key to a different 3rd-party provider!
+            settings["api_key"] = get_env_gemini_key() if target_provider == "gemini" else ""
 
     provider = settings["provider"]
     t0 = time.perf_counter()
 
     if provider == "ollama":
         url = (settings["ollama_url"] or "http://127.0.0.1:11434").rstrip("/")
-        model = settings["ollama_model"] or "qwen2.5:7b"
+        model = settings["ollama_model"] or DEFAULT_OLLAMA_MODEL
         connected, models = check_ollama_status(url, timeout=3.0)
         ms = round((time.perf_counter() - t0) * 1000)
         if not connected:
@@ -141,14 +406,14 @@ def test_ai_connection(
                 "message": f"Ollama sunucusuna ({url}) ulaşılamadı. Ollama'nın çalıştığından emin olun.",
                 "available_models": [],
             }
-        has_model = any(m == model or m.startswith(model.split(":")[0]) for m in models)
+        has_model = _ollama_model_matches(models, model)
         msg = (
             f"Ollama bağlantısı başarılı! Seçili model ({model}) hazır."
             if has_model
-            else f"Ollama bağlı ancak '{model}' yüklü modeller arasında görünmüyor (Mevcut: {', '.join(models) or 'yok'})."
+            else f"Ollama çalışıyor ancak '{model}' yüklü değil. Mevcut modeller: {', '.join(models) or 'yok'}."
         )
         return {
-            "ok": has_model or len(models) > 0,
+            "ok": has_model,
             "provider": "ollama",
             "model": model,
             "latency_ms": ms,
@@ -158,8 +423,8 @@ def test_ai_connection(
 
     if provider == "openai_compat":
         base = (settings["api_base_url"] or "https://api.openai.com/v1").rstrip("/")
-        key = settings["api_key"] or ""
-        model = settings["api_model"] or "gpt-4o-mini"
+        key = (settings["api_key"] or "").strip()
+        model = settings["api_model"] or DEFAULT_OPENAI_MODEL
         if not key:
             return {
                 "ok": False,
@@ -171,13 +436,10 @@ def test_ai_connection(
             }
         try:
             with httpx.Client(timeout=8.0) as client:
-                r = client.get(
-                    f"{base}/models",
-                    headers={"Authorization": f"Bearer {key}"},
-                )
+                r = client.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"})
                 ms = round((time.perf_counter() - t0) * 1000)
                 if r.status_code < 400:
-                    models = [m.get("id", "") for m in r.json().get("data", [])[:25] if m.get("id")]
+                    models = [m.get("id", "") for m in r.json().get("data", [])[:30] if m.get("id")]
                     return {
                         "ok": True,
                         "provider": "openai_compat",
@@ -185,6 +447,31 @@ def test_ai_connection(
                         "latency_ms": ms,
                         "message": "OpenAI-uyumlu API bağlantısı başarılı!",
                         "available_models": models,
+                    }
+                if r.status_code in (404, 405):
+                    r2 = client.post(
+                        f"{base}/chat/completions",
+                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                        json={"model": model, "messages": [{"role": "user", "content": "Merhaba"}], "max_tokens": 5},
+                    )
+                    ms = round((time.perf_counter() - t0) * 1000)
+                    if r2.status_code < 400:
+                        return {
+                            "ok": True,
+                            "provider": "openai_compat",
+                            "model": model,
+                            "latency_ms": ms,
+                            "message": f"OpenAI-uyumlu API bağlantısı başarılı ({model})!",
+                            "available_models": [model],
+                        }
+                    hint = " (İpucu: URL sonunda '/v1' eksik olabilir.)" if not base.endswith("/v1") else ""
+                    return {
+                        "ok": False,
+                        "provider": "openai_compat",
+                        "model": model,
+                        "latency_ms": ms,
+                        "message": f"API hata kodu döndü: HTTP {r2.status_code}{hint}",
+                        "available_models": [],
                     }
                 return {
                     "ok": False,
@@ -201,13 +488,13 @@ def test_ai_connection(
                 "provider": "openai_compat",
                 "model": model,
                 "latency_ms": ms,
-                "message": f"Bağlantı hatası: {exc}",
+                "message": f"Bağlantı hatası: {type(exc).__name__}",
                 "available_models": [],
             }
 
     if provider == "gemini":
-        key = settings["api_key"] or ""
-        model = settings["api_model"] or "gemini-2.0-flash"
+        key = (settings["api_key"] or "").strip()
+        model = settings["api_model"] or DEFAULT_GEMINI_MODEL
         if not key:
             return {
                 "ok": False,
@@ -220,21 +507,28 @@ def test_ai_connection(
         try:
             with httpx.Client(timeout=8.0) as client:
                 r = client.get(
-                    f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    headers={"x-goog-api-key": key},
                 )
                 ms = round((time.perf_counter() - t0) * 1000)
                 if r.status_code < 400:
                     models = [
                         m.get("name", "").replace("models/", "")
-                        for m in r.json().get("models", [])[:25]
-                        if m.get("name")
-                    ]
+                        for m in r.json().get("models", [])
+                        if m.get("name") and "gemini" in m.get("name", "")
+                    ][:30]
+                    has_model = (model in models) or any(m.startswith(model) for m in models)
+                    msg = (
+                        f"Google Gemini API bağlantısı başarılı ({model})!"
+                        if has_model
+                        else f"Gemini API bağlı ancak '{model}' listede görünmüyor; mevcut bir model seçin."
+                    )
                     return {
-                        "ok": True,
+                        "ok": has_model or len(models) > 0,
                         "provider": "gemini",
                         "model": model,
                         "latency_ms": ms,
-                        "message": "Google Gemini API bağlantısı başarılı!",
+                        "message": msg,
                         "available_models": models,
                     }
                 return {
@@ -252,7 +546,7 @@ def test_ai_connection(
                 "provider": "gemini",
                 "model": model,
                 "latency_ms": ms,
-                "message": f"Gemini bağlantı hatası: {exc}",
+                "message": f"Gemini bağlantı hatası: {type(exc).__name__}",
                 "available_models": [],
             }
 
@@ -267,30 +561,32 @@ def test_ai_connection(
 
 
 def build_live_user_context(
-    conn: sqlite3.Connection, workout_id: int | None = None
+    conn: Any, user_id: int, workout_id: int | None = None
 ) -> dict[str, Any]:
-    """Assemble live snapshot of profile, today, yesterday, weight trend, workouts & memory."""
+    """Assemble compact, strictly isolated live snapshot for user_id."""
     today = today_iso()
     yesterday = (date.today() - timedelta(days=1)).isoformat()
 
-    profile = get_profile_dict(conn)
-    day_today = get_day_summary(conn, today)
-    day_yesterday = get_day_summary(conn, yesterday)
-    weight = get_weight_analytics(conn, days=21)
-    recent_workouts = list_workouts(conn, days=14)[:3]
+    profile = get_profile_dict(conn, user_id)
+    day_today = get_day_summary(conn, user_id, today)
+    day_yesterday = get_day_summary(conn, user_id, yesterday)
+    weight = get_weight_analytics(conn, user_id, days=21)
+    recent_workouts = list_workouts(conn, user_id, days=14, strict_window=True)[:3]
     focused_workout = None
     if workout_id is not None:
         try:
-            focused_workout = get_workout_detail(conn, workout_id)
+            focused_workout = get_workout_detail(conn, user_id, workout_id)
         except HTTPException:
             focused_workout = None
 
     memories = [
         dict(r)
-        for r in conn.execute("SELECT * FROM ai_memory ORDER BY id DESC LIMIT 25").fetchall()
+        for r in conn.execute(
+            "SELECT * FROM ai_memory WHERE user_id = ? ORDER BY id DESC LIMIT 15",
+            (user_id,),
+        ).fetchall()
     ]
 
-    # Build concise textual context block for system prompt
     lines: list[str] = []
     lines.append(
         f"KULLANICI PROFİLİ: {profile['name']} | {profile['age']} yaş, {profile['gender']}, "
@@ -307,29 +603,62 @@ def build_live_user_context(
 
     e_tot = day_today["totals_eaten"]
     p_tot = day_today["totals_planned"]
-    rem = day_today["remaining"]
+    rem_eaten = day_today["remaining"]
+    rem_all = day_today["remaining_all"]
     m_today = day_today["metrics"]
-    eaten_names = [f"{e['food_name']} ({e['grams']:g}g)" for e in day_today["entries"] if e["status"] == "eaten"]
-    planned_names = [f"{e['food_name']} ({e['grams']:g}g)" for e in day_today["entries"] if e["status"] == "planned"]
+    eaten_names = [
+        f"[{e['meal_type']}] {e['food_name']} ({e['grams']:g}g, {round(e['calories'])} kcal)"
+        for e in day_today["entries"]
+        if e["status"] == "eaten"
+    ]
+    planned_names = [
+        f"[{e['meal_type']}] {e['food_name']} ({e['grams']:g}g, {round(e['calories'])} kcal)"
+        for e in day_today["entries"]
+        if e["status"] == "planned"
+    ]
     lines.append(
         f"BUGÜN ({today}): Yenilen={e_tot['calories']} kcal (P:{e_tot['protein_g']}g K:{e_tot['carbs_g']}g Y:{e_tot['fat_g']}g Sodyum:{e_tot['sodium_mg']}mg) | "
-        f"Planlı={p_tot['calories']} kcal | Kalan(yenilene göre)={rem['calories']} kcal (P:{rem['protein_g']}g) | "
+        f"Planlı={p_tot['calories']} kcal | Kalan(yenilene göre)={rem_eaten['calories']} kcal (P:{rem_eaten['protein_g']}g) | "
+        f"Plan dahil kalan={rem_all['calories']} kcal | "
         f"Su:{m_today['water_ml']}ml, Adım:{m_today['steps']}, Uyku:{m_today['sleep_hours'] or '-'}s, Tuz:{m_today['salt_level']}."
     )
     if eaten_names:
-        lines.append("  Bugün yenilenler: " + ", ".join(eaten_names[:10]))
+        lines.append("  Bugün yenilenler: " + ", ".join(eaten_names[:8]))
     if planned_names:
-        lines.append("  Bugün henüz yenmemiş planlılar: " + ", ".join(planned_names[:10]))
+        lines.append("  Bugün planlı (henüz yenmedi): " + ", ".join(planned_names[:8]))
 
     y_tot = day_yesterday["totals_eaten"]
-    y_eaten = [f"{e['food_name']} ({e['grams']:g}g, {round(e['calories'])} kcal)" for e in day_yesterday["entries"] if e["status"] == "eaten"]
-    if y_tot["calories"] > 0:
+    y_plan = day_yesterday["totals_planned"]
+    y_m = day_yesterday["metrics"]
+    y_eaten = [
+        f"[{e['meal_type']}] {e['food_name']} ({e['grams']:g}g, {round(e['calories'])} kcal)"
+        for e in day_yesterday["entries"]
+        if e["status"] == "eaten"
+    ]
+    has_y_metrics = any(
+        [
+            y_m["water_ml"] > 0,
+            y_m["steps"] > 0,
+            y_m["sleep_hours"] is not None,
+            y_m["salt_level"] != "normal",
+        ]
+    )
+    if y_tot["calories"] > 0 or y_plan["calories"] > 0 or has_y_metrics:
         y_diff = round(y_tot["calories"] - profile["target_calories"])
-        lines.append(
-            f"DÜN ({yesterday}): Toplam {y_tot['calories']} kcal (hedefe göre {y_diff:+d} kcal, "
-            f"P:{y_tot['protein_g']}g, K:{y_tot['carbs_g']}g, Y:{y_tot['fat_g']}g, Sodyum:{y_tot['sodium_mg']}mg). "
-            f"Yenilenler: {', '.join(y_eaten[:8])}."
+        y_line = (
+            f"DÜN ({yesterday}): Yenilen={y_tot['calories']} kcal (hedefe göre {y_diff:+d} kcal, "
+            f"P:{y_tot['protein_g']}g, K:{y_tot['carbs_g']}g, Y:{y_tot['fat_g']}g, Sodyum:{y_tot['sodium_mg']}mg)"
         )
+        if y_plan["calories"] > 0:
+            y_line += f" | İşaretlenmemiş planlı={y_plan['calories']} kcal"
+        if has_y_metrics:
+            y_line += (
+                f" | Metrikler: Su {y_m['water_ml']}ml, Adım {y_m['steps']}, "
+                f"Uyku {y_m['sleep_hours'] or '-'}s, Tuz {y_m['salt_level']}"
+            )
+        lines.append(y_line + ".")
+        if y_eaten:
+            lines.append("  Dün yenilenler: " + ", ".join(y_eaten[:8]))
 
     if weight["rolling_7d_avg"] is not None:
         lines.append(
@@ -361,7 +690,7 @@ def build_live_user_context(
         )
 
     if memories:
-        mem_str = " | ".join(f"[{m['category']}] {m['fact']}" for m in memories[:15])
+        mem_str = " | ".join(f"[{m['category']}] {m['fact']}" for m in memories[:12])
         lines.append(f"KALICI HAFIZA (Kullanıcı hakkında hatırladıkların): {mem_str}")
 
     return {
@@ -376,30 +705,75 @@ def build_live_user_context(
     }
 
 
-# Heuristic personal-fact patterns for persistent AI memory
+def _clean_declarative_snippet(msg: str) -> str:
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", msg.strip()) if s.strip()]
+    declarative = [s for s in sentences if not s.endswith("?")]
+    chosen = " ".join(declarative) if declarative else msg.strip().rstrip("?")
+    return chosen[:150].strip()
+
+
 _MEMORY_RULES: list[tuple[str, str, str]] = [
-    (r"(sabah.*ac.*kardiyo|ac karnina.*kardiyo|sabah.*yuruyus).*(seviyorum|yapiyorum|tercih|iyi geliyor)", "alişkanlik", "Sabah aç karnına kardiyo/yürüyüş yapmayı seviyor ve tercih ediyor."),
-    (r"(su tutumu|odem).*(hassas|cok tutuyorum|hemen sisiyorum|tarti.*artiyor)", "fizyoloji", "Su tutumu ve ödem dalgalanmalarına karşı hassas; tartı sıçramalarında glikojen/sodyum hatırlatması faydalı."),
-    (r"(laktoz|sut|peynir).*(dokunuyor|hassas|sisiriyor|gaz yapiyor)", "beslenme", "Süt ürünleri/laktoza hassasiyeti var; laktozsuz veya alternatif protein seçenekleri öncelenmeli."),
-    (r"(tatli krizi|gece.*acikiyorum|gece.*tatli|aksam.*aclik)", "beslenme", "Akşam/gece saatlerinde tatlı veya açlık krizi yaşayabiliyor; yüksek hacimli düşük kalorili çözümler önemli."),
-    (r"(diz|bel|omuz|dirsek|bilek).*(agri|sakat|zorlan)", "saglik", ""),  # dynamic snippet
-    (r"(dun|gece).*(lahmacun|baklava|pizza|burger|doner|iskender|kebap|cips|cikolata|kacamak).*(yedim|kacirdim|bozdum)", "beslenme_olayi", ""),
-    (r"(yesil cay|siyah cay|kahve).*(seviyorum|iciyorum|tercih)", "beslenme", ""),
-    (r"(pirinc|tavuk|patates|yulaf|lor).*(sevmiyorum|yiyemiyorum|biktim|seviyorum)", "tercih", ""),
-    (r"(saat\s*\d{1,2}(:\d{2})?.*(antrenman|spor|salon)|aksam.*spor|sabah.*spor)", "rutin", ""),
+    (
+        r"(sabah.*ac.*kardiyo|ac karnina.*kardiyo|sabah.*yuruyus).*(seviyorum|yapiyorum|tercih|iyi geliyor)",
+        "aliskanlik",
+        "Sabah aç karnına kardiyo/yürüyüş yapmayı seviyor ve tercih ediyor.",
+    ),
+    (
+        r"(su tutumu|odem).*(hassas|cok tutuyorum|hemen sisiyorum|tarti.*artiyor)",
+        "fizyoloji",
+        "Su tutumu ve ödem dalgalanmalarına karşı hassas; tartı sıçramalarında glikojen/sodyum hatırlatması faydalı.",
+    ),
+    (
+        r"(laktoz|sut|peynir).*(dokunuyor|hassas|sisiriyor|gaz yapiyor)",
+        "beslenme",
+        "Süt ürünleri/laktoza hassasiyeti var; laktozsuz veya alternatif protein seçenekleri öncelenmeli.",
+    ),
+    (
+        r"(tatli krizi|gece.*acikiyorum|gece.*tatli|aksam.*aclik)",
+        "beslenme",
+        "Akşam/gece saatlerinde tatlı veya açlık krizi yaşayabiliyor; yüksek hacimli düşük kalorili çözümler önemli.",
+    ),
+    (
+        r"(aralikli oruc|\bif\b|16\s*[:/]\s*8|kahvalti.*(sevmiyorum|yapmiyorum|atliyorum))",
+        "aliskanlik",
+        "Kahvaltıyı atlama / 16:8 aralıklı oruç düzenini tercih ediyor.",
+    ),
+    (
+        r"(ogrenciyim|butce|ekonomik|bim|a101).*(aliyorum|besleniyorum|tercih|alisveris)",
+        "beslenme",
+        "Bütçe dostu BİM/A101 market ağırlıklı ekonomik sporcu beslenmesini tercih ediyor.",
+    ),
+    (r"(ppl|push pull|ust alt|upper lower|full body|bro split).*(yapiyorum|calisiyorum|program)", "rutin", ""),
+    (r"(alerji|vejetaryen|vegan|glute?n)", "saglik", ""),
+    (r"(diz|bel|omuz|omz|dirsek|bilek|karin|karn|boyun|boyn)\w*.*(agri|sakat|zorlan|aciyor)", "saglik", ""),
+    (
+        r"(bugun|dun|gece|az once).*(lahmacun|baklava|pizza|burger|doner|iskender|kebap|cips|cikolata|kacamak|kunefe).*(yedim|kacirdim|bozdum|dayanamadim)",
+        "beslenme_olayi",
+        "",
+    ),
+    (
+        r"(bugun|dun|gece).*(dayanamadim).*(lahmacun|baklava|pizza|burger|doner|iskender|kebap|cips|cikolata|tatli|kunefe)",
+        "beslenme_olayi",
+        "",
+    ),
+    (r"(saat\s*\d{1,2}(:\d{2})?.*(antrenman|spor|salon)|aksam.*spor.*yapiyorum|sabah.*spor.*yapiyorum)", "rutin", ""),
+    (r"(pirinc|tavuk|patates|yulaf|lor).*(sevmiyorum|yiyemiyorum|biktim|bayiliyorum)", "tercih", ""),
 ]
 
 
-def extract_and_save_memories(conn: sqlite3.Connection, user_message: str) -> list[str]:
-    """Extract notable durable facts from user's message and persist deduplicated memories."""
+def extract_and_save_memories(conn: Any, user_id: int, user_message: str) -> list[str]:
+    """Extract durable personal facts from user's message and persist strictly for user_id."""
     msg = user_message.strip()
     if len(msg) < 12:
         return []
+
+    decl = _clean_declarative_snippet(msg)
     norm = normalize_tr(msg)
+    decl_norm = normalize_tr(decl)
 
     existing_norms = [
         normalize_tr(r["fact"])
-        for r in conn.execute("SELECT fact FROM ai_memory").fetchall()
+        for r in conn.execute("SELECT fact FROM ai_memory WHERE user_id = ?", (user_id,)).fetchall()
     ]
 
     candidates: list[tuple[str, str]] = []
@@ -408,24 +782,32 @@ def extract_and_save_memories(conn: sqlite3.Connection, user_message: str) -> li
             if fixed_fact:
                 candidates.append((category, fixed_fact))
             else:
-                snippet = msg[:160].strip()
+                if msg.endswith("?") and decl_norm == normalize_tr(msg.rstrip("?")) and category not in (
+                    "beslenme_olayi",
+                    "saglik",
+                ):
+                    continue
+                snippet = decl
                 if category == "beslenme_olayi":
-                    snippet = f"({today_iso()}) Kullanıcı bildirimi: {snippet}"
+                    snippet = f"({today_iso()}) {snippet}"
+                elif category == "saglik":
+                    snippet = f"Fiziksel not: {snippet}"
                 candidates.append((category, snippet))
 
-    # Explicit "unutma / hatırla / aklında tut" cues
-    if re.search(r"(unutma|hatirla|aklinda tut|not al)", norm):
-        candidates.append(("kullanici_notu", msg[:180].strip()))
+    if re.search(r"\b(unutma|hatirla|aklinda tut|not al)\b", norm):
+        candidates.append(("kullanici_notu", decl[:170]))
 
     saved: list[str] = []
     now = now_iso()
-    for cat, fact in candidates[:2]:
+    for cat, fact in candidates[:3]:
         f_norm = normalize_tr(fact)
-        if any(f_norm in ex or ex in f_norm for ex in existing_norms if len(ex) >= 12):
+        if len(f_norm) < 8:
+            continue
+        if any(f_norm in ex or ex in f_norm for ex in existing_norms if len(ex) >= 10):
             continue
         conn.execute(
-            "INSERT INTO ai_memory (category, fact, source, created_at) VALUES (?, ?, 'auto', ?)",
-            (cat, fact, now),
+            "INSERT INTO ai_memory (user_id, category, fact, source, created_at) VALUES (?, ?, ?, 'auto', ?)",
+            (user_id, cat, fact, now),
         )
         existing_norms.append(f_norm)
         saved.append(fact)
@@ -437,15 +819,20 @@ def _call_llm(
     messages: list[dict[str, str]],
     timeout: float = 90.0,
     max_tokens: int | None = None,
-) -> tuple[str | None, str]:
-    """Call configured provider (ollama / openai_compat / gemini). Returns (text, model_used)."""
+    temperature_override: float | None = None,
+) -> tuple[str | None, str, str | None]:
+    """Call configured provider (ollama / openai_compat / gemini)."""
     provider = settings.get("provider") or "ollama"
-    temp = float(settings.get("temperature", 0.65))
-    num_predict = int(max_tokens) if max_tokens is not None else 450
+    temp = (
+        float(temperature_override)
+        if temperature_override is not None
+        else float(settings.get("temperature", DEFAULT_TEMPERATURE))
+    )
+    num_predict = int(max_tokens) if max_tokens is not None else 800
 
     if provider == "ollama":
         base = (settings.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/")
-        model = settings.get("ollama_model") or "qwen2.5:7b"
+        model = settings.get("ollama_model") or DEFAULT_OLLAMA_MODEL
         try:
             with httpx.Client(timeout=timeout) as client:
                 resp = client.post(
@@ -457,7 +844,7 @@ def _call_llm(
                         "keep_alive": "15m",
                         "options": {
                             "temperature": temp,
-                            "num_ctx": 4096,
+                            "num_ctx": 8192,
                             "num_predict": num_predict,
                         },
                     },
@@ -466,46 +853,66 @@ def _call_llm(
                 data = resp.json()
                 text = (data.get("message", {}).get("content") or "").strip()
                 if text:
-                    return text, f"ollama/{model}"
-        except Exception:
-            return None, "offline-rag"
+                    return text, f"ollama/{model}", None
+                reason = f"Ollama boş yanıt döndü ({model})."
+                logger.warning(reason)
+                return None, "offline-rag", reason
+        except httpx.TimeoutException:
+            reason = f"Ollama zaman aşımı ({timeout:.0f}s, {model})."
+            logger.warning(reason)
+            return None, "offline-rag", reason
+        except httpx.HTTPStatusError as exc:
+            reason = f"Ollama HTTP {exc.response.status_code} ({model})."
+            logger.warning(reason)
+            return None, "offline-rag", reason
+        except Exception as exc:
+            reason = f"Ollama bağlantı hatası ({type(exc).__name__})."
+            logger.warning("%s: %s", reason, exc)
+            return None, "offline-rag", reason
 
     elif provider == "openai_compat":
         base = (settings.get("api_base_url") or "https://api.openai.com/v1").rstrip("/")
-        key = settings.get("api_key") or ""
-        model = settings.get("api_model") or "gpt-4o-mini"
+        key = (settings.get("api_key") or "").strip()
+        model = settings.get("api_model") or DEFAULT_OPENAI_MODEL
         if not key:
-            return None, "offline-rag"
+            reason = "OpenAI-uyumlu API anahtarı tanımlı değil."
+            logger.warning(reason)
+            return None, "offline-rag", reason
         try:
             with httpx.Client(timeout=timeout) as client:
                 resp = client.post(
                     f"{base}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": model,
-                        "messages": messages,
-                        "temperature": temp,
-                        "max_tokens": num_predict,
-                    },
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json={"model": model, "messages": messages, "temperature": temp, "max_tokens": num_predict},
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                text = (
-                    data.get("choices", [{}])[0].get("message", {}).get("content") or ""
-                ).strip()
+                text = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
                 if text:
-                    return text, f"openai_compat/{model}"
-        except Exception:
-            return None, "offline-rag"
+                    return text, f"openai_compat/{model}", None
+                reason = f"OpenAI-uyumlu API boş yanıt döndü ({model})."
+                logger.warning(reason)
+                return None, "offline-rag", reason
+        except httpx.TimeoutException:
+            reason = f"OpenAI-uyumlu API zaman aşımı ({timeout:.0f}s)."
+            logger.warning(reason)
+            return None, "offline-rag", reason
+        except httpx.HTTPStatusError as exc:
+            reason = f"OpenAI-uyumlu API HTTP {exc.response.status_code}."
+            logger.warning(reason)
+            return None, "offline-rag", reason
+        except Exception as exc:
+            reason = f"OpenAI-uyumlu API hatası ({type(exc).__name__})."
+            logger.warning("%s: %s", reason, exc)
+            return None, "offline-rag", reason
 
     elif provider == "gemini":
-        key = settings.get("api_key") or ""
-        model = settings.get("api_model") or "gemini-2.0-flash"
+        key = (settings.get("api_key") or "").strip()
+        model = settings.get("api_model") or DEFAULT_GEMINI_MODEL
         if not key:
-            return None, "offline-rag"
+            reason = "Gemini API anahtarı tanımlı değil."
+            logger.warning(reason)
+            return None, "offline-rag", reason
         system_parts = [m["content"] for m in messages if m["role"] == "system"]
         contents = []
         for m in messages:
@@ -522,7 +929,8 @@ def _call_llm(
         try:
             with httpx.Client(timeout=timeout) as client:
                 resp = client.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}",
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
                     json=body,
                 )
                 resp.raise_for_status()
@@ -532,11 +940,66 @@ def _call_llm(
                     parts = cands[0].get("content", {}).get("parts") or []
                     text = "".join(p.get("text", "") for p in parts).strip()
                     if text:
-                        return text, f"gemini/{model}"
-        except Exception:
-            return None, "offline-rag"
+                        return text, f"gemini/{model}", None
+                reason = f"Gemini boş yanıt döndü ({model})."
+                logger.warning(reason)
+                return None, "offline-rag", reason
+        except httpx.TimeoutException:
+            reason = f"Gemini zaman aşımı ({timeout:.0f}s)."
+            logger.warning(reason)
+            return None, "offline-rag", reason
+        except httpx.HTTPStatusError as exc:
+            reason = f"Gemini HTTP {exc.response.status_code}."
+            logger.warning(reason)
+            return None, "offline-rag", reason
+        except Exception as exc:
+            reason = f"Gemini bağlantı hatası ({type(exc).__name__})."
+            logger.warning("%s: %s", reason, exc)
+            return None, "offline-rag", reason
 
-    return None, "offline-rag"
+    return None, "offline-rag", f"Desteklenmeyen sağlayıcı: {provider}"
+
+
+def _call_llm_safe(
+    settings: dict[str, Any],
+    messages: list[dict[str, str]],
+    timeout: float = 90.0,
+    max_tokens: int = 800,
+) -> tuple[str | None, str, str | None]:
+    """Call _call_llm with CJK cross-lingual leak guard (1 retry at temp=0.2, else clean fallback)."""
+    res = _call_llm(settings, messages, timeout=timeout, max_tokens=max_tokens)
+    if len(res) == 2:
+        text, model_used = res  # type: ignore[misc]
+        fallback_reason = None if text else "llm_unavailable"
+    else:
+        text, model_used, fallback_reason = res
+
+    if text and _contains_cjk(text):
+        logger.warning("CJK leakage detected from %s; retrying at temperature=0.2", model_used)
+        guarded_messages = list(messages) + [
+            {
+                "role": "system",
+                "content": "UYARI: Önceki yanıtta Türkçe dışı/Çince karakterler tespit edildi. YALNIZCA saf ve düzgün Türkçe Latin alfabesiyle yanıt ver.",
+            }
+        ]
+        retry_res = _call_llm(
+            settings,
+            guarded_messages,
+            timeout=timeout,
+            max_tokens=max_tokens,
+            temperature_override=0.2,
+        )
+        if len(retry_res) == 2:
+            r_text, r_model = retry_res  # type: ignore[misc]
+            r_reason = None
+        else:
+            r_text, r_model, r_reason = retry_res
+
+        if r_text and not _contains_cjk(r_text):
+            return r_text, r_model, None
+        return None, "offline-rag", r_reason or "Dil güvenlik filtresi (CJK) devreye girdi."
+
+    return text, model_used, fallback_reason
 
 
 def _build_offline_coach_reply(
@@ -547,7 +1010,6 @@ def _build_offline_coach_reply(
     web_sources: list[dict[str, Any]],
     tone: str,
 ) -> str:
-    """Rich, warm, numbers-backed offline reply when no LLM backend is reachable."""
     profile = live_ctx["profile"]
     name = profile["name"]
     today_rem = live_ctx["today"]["remaining"]
@@ -556,7 +1018,7 @@ def _build_offline_coach_reply(
     weight = live_ctx["weight"]
 
     if tone == "samimi":
-        opener = f"Abiciğim {name}, soruna hem senin güncel rakamların hem de fizyoloji verileriyle net bir cevap vereyim:"
+        opener = f"Dostum {name}, soruna hem senin güncel rakamların hem de fizyoloji verileriyle net bir cevap vereyim:"
         closer = "İstersen bunu bugünkü planına göre tek tek gramajına kadar da ayarlayalım!"
     elif tone == "akademik":
         opener = f"{name}, mevcut biyometrik ve beslenme verilerin ile kanıta dayalı spor fizyolojisi çerçevesinde değerlendirme:"
@@ -566,8 +1028,6 @@ def _build_offline_coach_reply(
         closer = "Başka bir detay veya alternatif plan istersen hemen yazabilirsin."
 
     sections: list[str] = [opener]
-
-    # Live data snapshot relevant to today/yesterday
     status_line = (
         f"**Güncel Durumun:** Bugün şu ana kadar **{today_eaten['calories']:.0f} kcal** "
         f"(Protein: {today_eaten['protein_g']:.0f}g, Karb: {today_eaten['carbs_g']:.0f}g, Yağ: {today_eaten['fat_g']:.0f}g) aldın; "
@@ -580,14 +1040,13 @@ def _build_offline_coach_reply(
         status_line += f" 7 günlük tartı ortalaman **{weight['rolling_7d_avg']} kg**."
     sections.append(status_line)
 
-    # RAG scientific knowledge
     if rag_docs:
-        rag_bullets = []
-        for doc in rag_docs[:2]:
-            rag_bullets.append(f"- **{doc['title']}:** {doc['summary']}\n  {doc['content'][:340]}...")
+        rag_bullets = [
+            f"- **{doc['title']}:** {doc['summary']}\n  {doc['content'][:320]}..."
+            for doc in rag_docs[:2]
+        ]
         sections.append("**Fizyoloji & Bilimsel Çerçeve:**\n" + "\n".join(rag_bullets))
 
-    # Turkish coach perspectives
     if coach_refs:
         coach_bullets = [
             f"- **{c['coach_name']}** ({c['stance']}): {c['summary']}"
@@ -595,7 +1054,6 @@ def _build_offline_coach_reply(
         ]
         sections.append("**Türk Sporcu / Koç Ekollerinden Bakış:**\n" + "\n".join(coach_bullets))
 
-    # Live web / PubMed sources if fetched
     if web_sources:
         web_bullets = [
             f"- [{w['source']}] **{w['title']}**: {w['snippet']}"
@@ -618,11 +1076,12 @@ def _compose_system_prompt(
     tone = settings.get("tone") or "samimi"
     tone_instr = TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS["samimi"])
     persona_extra = (settings.get("coach_persona_notes") or "").strip()
+    user_name = live_ctx["profile"].get("name") or "Kullanıcı"
 
     parts = [
-        "Sen Mustafa'nın kişisel yapay zeka beslenme, kilo kesme (cutting), antrenman ve insan fizyolojisi koçusun.",
-        "Her zaman Türkçe cevap ver. Somut, dürüst, bilimsel olarak tutarlı ve uygulanabilir ol; asla uydurma rakam yazma, aşağıdaki canlı verileri kullan.",
-        "Gereksiz uzatmadan, net, somut ve okunması kolay (en fazla ~250-350 kelime) cevap ver.",
+        f"Sen {user_name} için kişisel yapay zeka beslenme, kilo yönetimi, antrenman ve insan fizyolojisi koçusun.",
+        STRICT_LANGUAGE_RULE,
+        "Gereksiz uzatmadan, net, somut ve okunması kolay (yaklaşık 150-220 kelime, tüm cümleleri eksiksiz tam bitirerek) cevap ver.",
         tone_instr,
     ]
     if persona_extra:
@@ -634,54 +1093,57 @@ def _compose_system_prompt(
 
     if rag_docs:
         rag_text = "\n\n".join(
-            f"[{d['title']} | Kaynak: {d['source_ref']}]\n{d['content']}"
-            for d in rag_docs
+            f"[{d['title']} | Kaynak: {d['source_ref']}]\nÖzet: {d['summary']}\nDetay: {d['content'][:500]}"
+            for d in rag_docs[:3]
         )
         parts.append("=== BİLİMSEL FİZYOLOJİ BİLGİ BANKASI (RAG) ===\n" + rag_text)
 
     if coach_refs:
         coach_text = "\n".join(
-            f"- {c['coach_name']} ({c['school']} | {c['stance']}): {c['detail']}"
-            for c in coach_refs
+            f"- {c['coach_name']} ({c['school']} | {c['stance']}): {c['summary']} {c['detail'][:220]}"
+            for c in coach_refs[:3]
         )
         parts.append("=== İLGİLİ TÜRK SPORCU & KOÇ GÖRÜŞLERİ ===\n" + coach_text)
 
     if web_sources:
         web_text = "\n".join(
-            f"- [{w['source']}] {w['title']} ({w['url']}): {w['snippet']}"
-            for w in web_sources
+            f"- [{w['source']}] {w['title']}: {w['snippet'][:200]}"
+            for w in web_sources[:3]
         )
         parts.append("=== CANLI WEB / PUBMED MAKALE SONUÇLARI ===\n" + web_text)
 
     return "\n\n".join(parts)
 
 
-def create_chat_session(conn: sqlite3.Connection, title: str | None = None) -> dict[str, Any]:
+def create_chat_session(conn: Any, user_id: int, title: str | None = None) -> dict[str, Any]:
     now = now_iso()
     clean_title = (title or "Yeni Koç Sohbeti").strip()[:80]
     cur = conn.execute(
-        "INSERT INTO chat_sessions (title, created_at, updated_at) VALUES (?, ?, ?)",
-        (clean_title, now, now),
+        "INSERT INTO chat_sessions (user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+        (user_id, clean_title, now, now),
     )
     row = conn.execute("SELECT * FROM chat_sessions WHERE id = ?", (cur.lastrowid,)).fetchone()
     return dict(row)
 
 
-def list_chat_sessions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def list_chat_sessions(conn: Any, user_id: int) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
         SELECT cs.*, COUNT(cm.id) AS message_count
         FROM chat_sessions cs
         LEFT JOIN chat_messages cm ON cm.session_id = cs.id
+        WHERE cs.user_id = ?
         GROUP BY cs.id
         ORDER BY cs.updated_at DESC, cs.id DESC
-        """
+        """,
+        (user_id,),
     ).fetchall()
     return [dict(r) for r in rows]
 
 
-def _format_message_row(r: sqlite3.Row) -> dict[str, Any]:
+def _format_message_row(r: Any) -> dict[str, Any]:
     keys = r.keys()
+    fb = r["fallback_reason"] if "fallback_reason" in keys else ""
     return {
         "id": r["id"],
         "session_id": r["session_id"],
@@ -689,6 +1151,7 @@ def _format_message_row(r: sqlite3.Row) -> dict[str, Any]:
         "content": r["content"],
         "created_at": r["created_at"],
         "model_used": r["model_used"] or "",
+        "fallback_reason": fb or None,
         "rag_sources": json.loads(r["rag_sources_json"] or "[]"),
         "coach_refs": json.loads(r["coach_refs_json"] or "[]"),
         "web_sources": json.loads(r["web_sources_json"] or "[]"),
@@ -697,8 +1160,11 @@ def _format_message_row(r: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def get_session_messages(conn: sqlite3.Connection, session_id: int) -> list[dict[str, Any]]:
-    sess = conn.execute("SELECT id FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+def get_session_messages(conn: Any, user_id: int, session_id: int) -> list[dict[str, Any]]:
+    sess = conn.execute(
+        "SELECT id FROM chat_sessions WHERE id = ? AND user_id = ?",
+        (session_id, user_id),
+    ).fetchone()
     if sess is None:
         raise HTTPException(status_code=404, detail=f"Sohbet oturumu bulunamadı (id={session_id}).")
     rows = conn.execute(
@@ -714,74 +1180,99 @@ def get_session_messages(conn: sqlite3.Connection, session_id: int) -> list[dict
     return [_format_message_row(r) for r in rows]
 
 
-def send_chat_message(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+def send_chat_message(user: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """Execute chat turn in 3 lock-free phases, strictly isolated to user['id'] with quota enforcement."""
+    user_id = int(user["id"])
     session_id = payload.get("session_id")
     message_text = payload["message"].strip()
     use_web = bool(payload.get("use_web_search", False))
     context_mode = payload.get("context_mode") or "general"
     workout_id = payload.get("workout_id")
 
-    if session_id is None:
+    # ---------- PHASE 1: Atomic quota reservation + short DB write/read transaction ----------
+    with get_conn() as conn:
+        usage_log_id, _ = reserve_ai_usage_slot(conn, user, endpoint="chat", raise_on_limit=True)
+
         auto_title = message_text[:48] + ("..." if len(message_text) > 48 else "")
-        sess = create_chat_session(conn, auto_title)
-        session_id = sess["id"]
-    else:
-        existing = conn.execute("SELECT id FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
-        if existing is None:
-            raise HTTPException(status_code=404, detail=f"Sohbet oturumu bulunamadı (id={session_id}).")
+        if session_id is None:
+            sess = create_chat_session(conn, user_id, auto_title)
+            session_id = sess["id"]
+        else:
+            existing = conn.execute(
+                "SELECT id, title FROM chat_sessions WHERE id = ? AND user_id = ?",
+                (session_id, user_id),
+            ).fetchone()
+            if existing is None:
+                raise HTTPException(status_code=404, detail=f"Sohbet oturumu bulunamadı (id={session_id}).")
+            prior_cnt = conn.execute(
+                "SELECT COUNT(*) FROM chat_messages WHERE session_id = ?", (session_id,)
+            ).fetchone()[0]
+            if prior_cnt == 0 and existing["title"] in ("Yeni Sohbet", "Yeni Koç Sohbeti"):
+                conn.execute(
+                    "UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?",
+                    (auto_title, now_iso(), session_id),
+                )
 
-    settings = get_ai_settings(conn)
-    now = now_iso()
+        settings = get_merged_runtime_settings(conn, user_id)
+        now = now_iso()
 
-    # 1. Save user message
-    cur_u = conn.execute(
-        """
-        INSERT INTO chat_messages (session_id, role, content, created_at)
-        VALUES (?, 'user', ?, ?)
-        """,
-        (session_id, message_text, now),
-    )
-    user_msg_row = conn.execute(
-        "SELECT * FROM chat_messages WHERE id = ?", (cur_u.lastrowid,)
-    ).fetchone()
+        cur_u = conn.execute(
+            """
+            INSERT INTO chat_messages (session_id, role, content, created_at)
+            VALUES (?, 'user', ?, ?)
+            """,
+            (session_id, message_text, now),
+        )
+        user_msg_row = conn.execute(
+            "SELECT * FROM chat_messages WHERE id = ?", (cur_u.lastrowid,)
+        ).fetchone()
+        user_msg_dict = _format_message_row(user_msg_row)
 
-    # 2. Extract durable memories automatically
-    memory_updates = extract_and_save_memories(conn, message_text)
+        memory_updates = extract_and_save_memories(conn, user_id, message_text)
+        rag_docs = search_knowledge(conn, message_text, limit=3)
+        coach_refs = find_relevant_coach_refs(conn, message_text, limit=3)
+        live_ctx = build_live_user_context(conn, user_id, workout_id=workout_id)
 
-    # 3. Gather RAG + Coach refs + optional Web/PubMed + Live Context
-    rag_docs = search_knowledge(conn, message_text, limit=4)
-    coach_refs = find_relevant_coach_refs(conn, message_text, limit=3)
+        history_rows = conn.execute(
+            """
+            SELECT role, content FROM chat_messages
+            WHERE session_id = ? AND id < ?
+            ORDER BY id DESC LIMIT 6
+            """,
+            (session_id, user_msg_dict["id"]),
+        ).fetchall()
+        history_items = [
+            {"role": hr["role"], "content": (hr["content"] or "")[:600]}
+            for hr in reversed(history_rows)
+        ]
 
+    # ---------- PHASE 2: Lock-free Web Search + LLM ----------
     web_sources: list[dict[str, Any]] = []
-    if use_web or (settings.get("enable_auto_web_search") and len(rag_docs) < 2):
-        web_sources = search_live_sources(message_text, max_total=4)
+    web_error: str | None = None
+    try:
+        if use_web or (settings.get("enable_auto_web_search") and len(rag_docs) < 2):
+            web_sources, web_error = search_live_sources_with_meta(message_text, max_total=4)
 
-    live_ctx = build_live_user_context(conn, workout_id=workout_id)
-    system_prompt = _compose_system_prompt(
-        live_ctx=live_ctx,
-        settings=settings,
-        rag_docs=rag_docs,
-        coach_refs=coach_refs,
-        web_sources=web_sources,
-        context_mode=context_mode,
-    )
+        system_prompt = _compose_system_prompt(
+            live_ctx=live_ctx,
+            settings=settings,
+            rag_docs=rag_docs,
+            coach_refs=coach_refs,
+            web_sources=web_sources,
+            context_mode=context_mode,
+        )
 
-    # Load last 8 prior messages in this session for conversational continuity
-    history_rows = conn.execute(
-        """
-        SELECT role, content FROM chat_messages
-        WHERE session_id = ? AND id < ?
-        ORDER BY id DESC LIMIT 8
-        """,
-        (session_id, user_msg_row["id"]),
-    ).fetchall()
-    llm_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
-    for hr in reversed(history_rows):
-        llm_messages.append({"role": hr["role"], "content": hr["content"]})
-    llm_messages.append({"role": "user", "content": message_text})
+        llm_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        llm_messages.extend(history_items)
+        llm_messages.append({"role": "user", "content": message_text})
 
-    # 4. Call LLM with graceful offline RAG fallback
-    reply_text, model_used = _call_llm(settings, llm_messages, timeout=90.0, max_tokens=450)
+        reply_text, model_used, fallback_reason = _call_llm_safe(
+            settings, llm_messages, timeout=90.0, max_tokens=800
+        )
+    except Exception:
+        with get_conn() as conn:
+            finalize_ai_usage_slot(conn, usage_log_id, None)
+        raise
     if not reply_text:
         reply_text = _build_offline_coach_reply(
             user_message=message_text,
@@ -792,6 +1283,7 @@ def send_chat_message(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict
             tone=settings.get("tone") or "samimi",
         )
         model_used = "offline-rag"
+        fallback_reason = fallback_reason or "Yerel/API LLM erişilemedi."
 
     rag_meta = [
         {"id": d["id"], "title": d["title"], "category": d["category"], "source_ref": d["source_ref"]}
@@ -802,42 +1294,50 @@ def send_chat_message(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict
         for c in coach_refs
     ]
 
-    # 5. Persist assistant message
+    # ---------- PHASE 3: Short DB commit ----------
     now_a = now_iso()
-    cur_a = conn.execute(
-        """
-        INSERT INTO chat_messages (
-            session_id, role, content, model_used,
-            rag_sources_json, coach_refs_json, web_sources_json,
-            memory_updates_json, context_snapshot, created_at
-        ) VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            session_id,
-            reply_text,
-            model_used,
-            json.dumps(rag_meta, ensure_ascii=False),
-            json.dumps(coach_meta, ensure_ascii=False),
-            json.dumps(web_sources, ensure_ascii=False),
-            json.dumps(memory_updates, ensure_ascii=False),
-            live_ctx["context_text"][:2000],
-            now_a,
-        ),
-    )
-    conn.execute("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now_a, session_id))
-    assistant_msg_row = conn.execute(
-        "SELECT * FROM chat_messages WHERE id = ?", (cur_a.lastrowid,)
-    ).fetchone()
+    with get_conn() as conn:
+        cur_a = conn.execute(
+            """
+            INSERT INTO chat_messages (
+                session_id, role, content, model_used, fallback_reason,
+                rag_sources_json, coach_refs_json, web_sources_json,
+                memory_updates_json, context_snapshot, created_at
+            ) VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                reply_text,
+                model_used,
+                fallback_reason or "",
+                json.dumps(rag_meta, ensure_ascii=False),
+                json.dumps(coach_meta, ensure_ascii=False),
+                json.dumps(web_sources, ensure_ascii=False),
+                json.dumps(memory_updates, ensure_ascii=False),
+                live_ctx["context_text"][:2000],
+                now_a,
+            ),
+        )
+        conn.execute("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now_a, session_id))
+        finalize_ai_usage_slot(conn, usage_log_id, model_used)
+        assistant_msg_row = conn.execute(
+            "SELECT * FROM chat_messages WHERE id = ?", (cur_a.lastrowid,)
+        ).fetchone()
+        assistant_msg_dict = _format_message_row(assistant_msg_row)
 
-    return {
+    result: dict[str, Any] = {
         "session_id": session_id,
-        "user_message": _format_message_row(user_msg_row),
-        "assistant_message": _format_message_row(assistant_msg_row),
+        "user_message": user_msg_dict,
+        "assistant_message": assistant_msg_dict,
     }
+    if web_error:
+        result["web_search_error"] = web_error
+    return result
 
 
-def generate_whatif_ai_comment(
-    conn: sqlite3.Connection,
+def generate_whatif_ai_comment_detached(
+    settings_raw: dict[str, Any],
+    profile: dict[str, Any],
     food_label: str,
     extra_macros: dict[str, float],
     overshoot_kcal: float,
@@ -845,56 +1345,66 @@ def generate_whatif_ai_comment(
     predicted_water_kg: float,
     rebalance_suggestions: list[dict[str, Any]],
     post_rebalance_remaining: dict[str, float],
-) -> str | None:
-    """Short-timeout LLM commentary for What-If screen; returns None on timeout so default kicks in."""
-    settings = get_ai_settings(conn)
-    if settings["provider"] == "ollama":
-        ok, _ = check_ollama_status(settings["ollama_url"], timeout=1.0)
+) -> tuple[str | None, str, str | None]:
+    """Lock-free LLM commentary for What-If screen."""
+    if settings_raw["provider"] == "ollama":
+        ok, _ = check_ollama_status(settings_raw["ollama_url"], timeout=1.2)
         if not ok:
-            return None
+            return None, "default-template", "Ollama çalışmıyor."
 
-    profile = get_profile_dict(conn)
     rebal_str = (
         "; ".join(
-            f"{s['food_name']}: {s['current_grams']:g}g -> {s['suggested_grams']:g}g (-{s['saved_calories']:.0f} kcal)"
+            f"{s['food_name']}: {s['current_grams']:g}g → {s['suggested_grams']:g}g (-{s['saved_calories']:.0f} kcal)"
             for s in rebalance_suggestions[:3]
         )
         or "Planlı öğün değişikliği gerekmiyor/mevcut değil."
     )
+    tone = settings_raw.get("tone") or "samimi"
+    user_name = profile.get("name") or "Kullanıcı"
+    system_prompt = (
+        f"Sen {user_name} için kişisel spor beslenmesi ve insan fizyolojisi koçusun.\n"
+        f"{STRICT_LANGUAGE_RULE}\n"
+        f"{TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS['samimi'])}\n"
+        "GÖREV: Aşağıdaki gerçek rakamları kullanarak 3–4 cümlede (en fazla 100 kelime, tüm cümleleri tam bitirerek) "
+        "yargılamayan, net, panik önleyici koç yorumu yaz. Rakamları asla uydurma veya çarpıtma."
+    )
     prompt = (
-        f"Kullanıcı ({profile['name']}) bugün dışarıda/plansız olarak '{food_label}' "
+        f"Kullanıcı ({user_name}) bugün dışarıda/plansız olarak '{food_label}' "
         f"({extra_macros['calories']:.0f} kcal, P:{extra_macros['protein_g']}g, K:{extra_macros['carbs_g']}g, "
         f"Y:{extra_macros['fat_g']}g, Sodyum:{extra_macros['sodium_mg']:.0f}mg) yemeyi düşünüyor.\n"
-        f"Aşım: {overshoot_kcal:.0f} kcal (teorik max {theoretical_fat_g:.1f}g yağ), beklenen geçici tartı/su artışı: +{predicted_water_kg:.2f} kg.\n"
+        f"Aşım: {overshoot_kcal:.0f} kcal (teorik en fazla {theoretical_fat_g:.1f}g yağ), "
+        f"beklenen geçici tartı/su artışı: +{predicted_water_kg:.2f} kg.\n"
         f"Önerilen planlı öğün dengelemesi: {rebal_str}.\n"
-        f"Dengeleme sonrası kalan: {post_rebalance_remaining['calories']:.0f} kcal.\n"
-        f"3-4 cümlede samimi, motive edici, panik önleyici Türkçe koç yorumu yaz."
+        f"Dengeleme sonrası kalan bütçe: {post_rebalance_remaining['calories']:.0f} kcal.\n"
+        "Sadece bu verilere dayanarak kısa ve net Türkçe koç yorumunu yaz."
     )
-    text, _ = _call_llm(
-        settings,
+    return _call_llm_safe(
+        settings_raw,
         [
-            {"role": "system", "content": TONE_INSTRUCTIONS.get(settings["tone"], TONE_INSTRUCTIONS["samimi"])},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},
         ],
         timeout=25.0,
-        max_tokens=180,
+        max_tokens=280,
     )
-    return text
 
 
-def analyze_workout_with_ai(conn: sqlite3.Connection, workout_id: int) -> dict[str, Any]:
-    """Correlate workout lifts, 1w/2w comparisons, pre-workout fuel, sleep, deficit & weight trend."""
-    detail = get_workout_detail(conn, workout_id)
+def analyze_workout_with_ai(user: dict[str, Any], workout_id: int) -> dict[str, Any]:
+    """Lock-free, user-isolated physiological workout analysis with atomic daily quota enforcement."""
+    user_id = int(user["id"])
+    with get_conn() as conn:
+        detail = get_workout_detail(conn, user_id, workout_id)
+        usage_log_id, _ = reserve_ai_usage_slot(conn, user, endpoint="workout_analyze", raise_on_limit=True)
+        settings = get_merged_runtime_settings(conn, user_id)
+        profile = get_profile_dict(conn, user_id)
+        rag_docs = search_knowledge(
+            conn,
+            "definasyonda guc kaybi antrenman oncesi karbonhidrat uyku glikojen kaldirac",
+            limit=3,
+        )
+
     pw = detail["pre_workout_nutrition"]
     comps = detail["comparisons"]
-    settings = get_ai_settings(conn)
-    profile = get_profile_dict(conn)
-
-    rag_docs = search_knowledge(
-        conn,
-        "definasyonda guc kaybi antrenman oncesi karbonhidrat uyku glikojen kaldirac",
-        limit=3,
-    )
 
     drops = []
     gains = []
@@ -914,11 +1424,10 @@ def analyze_workout_with_ai(conn: sqlite3.Connection, workout_id: int) -> dict[s
                 f"{c['exercise_name']} (2 hafta önceye göre ağırlık {v2['weight_diff_kg']:+g} kg, hacim {v2['volume_diff_pct']:+g}%)"
             )
 
-    # Identify physiological factors from real numbers
     factors: list[str] = []
     if pw["total_carbs_g"] < 60:
         factors.append(
-            f"Antrenman öncesi karbonhidrat düşük kalmış ({pw['total_carbs_g']:.0f} g) → kas glikojeni ve set içi ATP yenilenmesi sınırlanmış olabilir."
+            f"Antrenman öncesi karbonhidrat düşük ({pw['total_carbs_g']:.0f} g) → kas glikojeni ve set içi ATP yenilenmesi sınırlanmış olabilir."
         )
     else:
         factors.append(
@@ -947,7 +1456,6 @@ def analyze_workout_with_ai(conn: sqlite3.Connection, workout_id: int) -> dict[s
             f"Son 14 günde {pw['weight_change_14d_kg']:+.2f} kg kilo kaybı var → özellikle itiş/squat hareketlerinde vücut kütlesi azalmasına bağlı mekanik kaldıraç değişimi normaldir, kas kaybı demek değildir."
         )
 
-    # Try LLM analysis with clean fallback
     comp_summary = "\n".join(
         f"- {c['exercise_name']}: {c['sets_text']} (Top: {c['top_weight_kg']}kg, 1RM: {c['best_est_1rm']}kg, Hacim: {c['total_volume']}kg"
         + (f", 1h önce fark: {c['vs_1w_ago']['weight_diff_kg']:+g}kg / hacim {c['vs_1w_ago']['volume_diff_pct']:+g}%" if c["vs_1w_ago"] else "")
@@ -956,28 +1464,50 @@ def analyze_workout_with_ai(conn: sqlite3.Connection, workout_id: int) -> dict[s
         for c in comps
     ) or "- Ağırlık seti kaydedilmedi (yalnızca kardiyo)."
 
+    tone = settings.get("tone") or "samimi"
+    user_name = profile.get("name") or "Kullanıcı"
+    system_prompt = (
+        f"Sen {user_name} için kişisel spor fizyolojisi, kuvvet antrenmanı ve beslenme koçusun.\n"
+        f"{STRICT_LANGUAGE_RULE}\n"
+        f"{TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS['samimi'])}\n"
+        "GÖREV: Verilen antrenman setlerini, 1–2 haftalık karşılaştırmaları, antrenman öncesi beslenme yakıtını, "
+        "uykuyu ve kalori açığını fizyolojik açıdan (glikojen, CNS, uyku, kaldıraç, elektrolit) net bir şekilde yorumla "
+        "ve bir sonraki seans için 2–3 somut aksiyon yaz. 160–240 kelime aralığında, tüm cümleleri tam bitirerek yaz."
+    )
+
     prompt = (
-        f"Antrenman Fizyoloji Analizi İsteği ({profile['name']}):\n"
+        f"Antrenman Fizyoloji Analizi ({user_name}):\n"
         f"Antrenman: {detail['date']} {detail['start_time']} — {detail['title']} ({detail['duration_min']} dk, Enerji: {detail['energy_score'] or '-'}/5)\n"
         f"Antrenman Öncesi Yakıt: {pw['total_calories']} kcal (Karb: {pw['total_carbs_g']}g, Protein: {pw['total_protein_g']}g, Sodyum: {pw['total_sodium_mg']}mg)\n"
         f"Uyku: {pw['sleep_hours'] or 'girilmedi'} saat | Son 3g ort açık: {pw['last_3d_avg_deficit_kcal']} kcal | 14g kilo değişimi: {pw['weight_change_14d_kg']} kg\n"
         f"Hareketler ve 1-2 Haftalık Karşılaştırmalar:\n{comp_summary}\n"
-        f"Tespit edilen sinyaller:\n" + "\n".join(f"- {f}" for f in factors) + "\n\n"
-        "Bu antrenmanı insan fizyolojisi (glikojen, CNS, uyku, kaldıraç, elektrolit, hacim) açısından yorumla ve bir sonraki seans için 2-3 somut aksiyon öner."
+        f"Tespit edilen sinyaller:\n" + "\n".join(f"- {f}" for f in factors)
     )
 
-    llm_reply, model_used = _call_llm(
-        settings,
-        [
-            {"role": "system", "content": TONE_INSTRUCTIONS.get(settings["tone"], TONE_INSTRUCTIONS["samimi"])},
-            {"role": "user", "content": prompt},
-        ],
-        timeout=90.0,
-        max_tokens=450,
-    )
+    try:
+        llm_reply, model_used, fallback_reason = _call_llm_safe(
+            settings,
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            timeout=90.0,
+            max_tokens=800,
+        )
+    except Exception:
+        with get_conn() as conn:
+            finalize_ai_usage_slot(conn, usage_log_id, None)
+        raise
 
     if not llm_reply:
         model_used = "offline-rag"
+
+    with get_conn() as conn:
+        finalize_ai_usage_slot(conn, usage_log_id, model_used)
+
+    if not llm_reply:
+        model_used = "offline-rag"
+        fallback_reason = fallback_reason or "Yerel/API LLM erişilemedi."
         lines = [
             f"**{detail['title']} ({detail['date']} {detail['start_time']}) — Fizyolojik Performans Analizi**",
             "",
@@ -1004,6 +1534,7 @@ def analyze_workout_with_ai(conn: sqlite3.Connection, workout_id: int) -> dict[s
         "analysis": llm_reply,
         "content": llm_reply,
         "model_used": model_used,
+        "fallback_reason": fallback_reason,
         "pre_workout_nutrition": pw,
         "metrics_summary": {
             "pre_workout_calories": pw["total_calories"],
@@ -1023,41 +1554,46 @@ def analyze_workout_with_ai(conn: sqlite3.Connection, workout_id: int) -> dict[s
     }
 
 
-def export_lora_jsonl(conn: sqlite3.Connection) -> str:
-    """Export ChatML JSONL fine-tuning dataset from rated messages & high-quality turns."""
+def export_lora_jsonl(conn: Any, user_id: int, include_unrated: bool = False) -> str:
+    """Export clean OpenAI/ChatML SFT JSONL strictly scoped to user_id's own chats."""
+    if include_unrated:
+        filter_clause = "(lf.rating IS NULL OR lf.rating = 1 OR TRIM(COALESCE(lf.ideal_response, '')) != '')"
+    else:
+        filter_clause = "(lf.rating = 1 OR TRIM(COALESCE(lf.ideal_response, '')) != '')"
+
     rows = conn.execute(
-        """
+        f"""
         SELECT cm.id, cm.session_id, cm.content AS assistant_content,
-               cm.context_snapshot, lf.rating, lf.ideal_response
+               cm.model_used, cm.context_snapshot, lf.rating, lf.ideal_response
         FROM chat_messages cm
+        JOIN chat_sessions cs ON cs.id = cm.session_id
         LEFT JOIN lora_feedback lf ON lf.message_id = cm.id
-        WHERE cm.role = 'assistant'
+        WHERE cs.user_id = ?
+          AND cm.role = 'assistant'
+          AND (cm.model_used != 'offline-rag' OR TRIM(COALESCE(lf.ideal_response, '')) != '')
+          AND {filter_clause}
         ORDER BY cm.id ASC
-        """
+        """,
+        (user_id,),
     ).fetchall()
 
     lines: list[str] = []
     for r in rows:
-        rating = r["rating"]
         ideal = (r["ideal_response"] or "").strip()
+        target_reply = ideal if ideal else r["assistant_content"]
 
-        # Skip downvoted items unless user provided an ideal_response correction
-        if rating == -1 and not ideal:
-            continue
-
-        # Find immediately preceding user message in the same session
-        prev_u = conn.execute(
+        prior_rows = conn.execute(
             """
-            SELECT content FROM chat_messages
-            WHERE session_id = ? AND role = 'user' AND id < ?
-            ORDER BY id DESC LIMIT 1
+            SELECT role, content FROM chat_messages
+            WHERE session_id = ? AND id < ?
+            ORDER BY id DESC LIMIT 5
             """,
             (r["session_id"], r["id"]),
-        ).fetchone()
-        if prev_u is None:
+        ).fetchall()
+        prior = list(reversed(prior_rows))
+        if not prior or prior[-1]["role"] != "user":
             continue
 
-        target_reply = ideal if ideal else r["assistant_content"]
         sys_prompt = (
             "Sen Kalori Takip kişisel fitness, beslenme ve insan fizyolojisi koçusun. "
             "Samimi, bilimsel, yargılamayan ve veri odaklı Türkçe cevaplar verirsin."
@@ -1065,25 +1601,17 @@ def export_lora_jsonl(conn: sqlite3.Connection) -> str:
         if r["context_snapshot"]:
             sys_prompt += "\n\nBağlam:\n" + r["context_snapshot"][:800]
 
-        record = {
-            "messages": [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": prev_u["content"]},
-                {"role": "assistant", "content": target_reply},
-            ],
-            "meta": {
-                "message_id": r["id"],
-                "rating": rating,
-                "corrected": bool(ideal),
-            },
-        }
-        lines.append(json.dumps(record, ensure_ascii=False))
+        chat_messages = [{"role": "system", "content": sys_prompt}]
+        for pr in prior:
+            chat_messages.append({"role": pr["role"], "content": pr["content"]})
+        chat_messages.append({"role": "assistant", "content": target_reply})
+
+        lines.append(json.dumps({"messages": chat_messages}, ensure_ascii=False))
 
     content = "\n".join(lines) + ("\n" if lines else "")
 
-    # Also write latest snapshot next to DB (data/lora_dataset.jsonl)
     try:
-        out_path = get_lora_export_path()
+        out_path = get_lora_export_path(user_id=user_id)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(content, encoding="utf-8")
     except OSError:

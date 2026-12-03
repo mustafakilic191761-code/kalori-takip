@@ -1,4 +1,4 @@
-"""Mifflin-St Jeor BMR/TDEE/Macro calculator & raw<->cooked weight conversion."""
+"""Mifflin-St Jeor BMR/TDEE/Macro calculator, aggressive deficit guard & raw<->cooked conversion."""
 
 from __future__ import annotations
 
@@ -6,21 +6,59 @@ from typing import Any
 
 from app.utils import r1
 
+# Standard Mifflin-St Jeor / ISSN activity multipliers
 ACTIVITY_MULTIPLIERS: dict[str, float] = {
-    "sedentary": 1.2,
+    "sedentary": 1.20,
     "light": 1.375,
-    "moderate": 1.50,
-    "active": 1.65,
-    "very_active": 1.80,
+    "moderate": 1.55,
+    "active": 1.725,
+    "very_active": 1.90,
 }
 
 
-def calculate_profile_targets(data: dict[str, Any]) -> dict[str, int]:
-    """Compute BMR, TDEE, and muscle-preserving macros from profile fields.
+def compute_deficit_warning(
+    weight_kg: float,
+    weekly_loss: float,
+    bmr: int,
+    tdee: int,
+    target_calories: int,
+) -> str | None:
+    """Return a clear Turkish safety warning if the selected cut speed/deficit is overly aggressive."""
+    if weekly_loss <= 0:
+        return None
+    daily_deficit = (weekly_loss * 7700.0) / 7.0
+    raw_target = tdee - daily_deficit
+    pct_bw = (weekly_loss / max(weight_kg, 30.0)) * 100.0
 
-    Uses Mifflin-St Jeor for BMR, activity + training days for TDEE,
-    weekly_loss_target_kg * 7700 / 7 for daily deficit, 2.0–2.2 g/kg protein,
-    0.7–0.8 g/kg healthy fat, and remaining calories from carbs.
+    is_aggressive = (
+        weekly_loss > weight_kg * 0.0085
+        or daily_deficit > tdee * 0.25
+        or raw_target < bmr * 1.05
+        or target_calories < bmr * 1.05
+    )
+    if not is_aggressive:
+        return None
+
+    rec_low = round(max(0.3, weight_kg * 0.005), 1)
+    rec_high = round(max(rec_low + 0.1, weight_kg * 0.0075), 1)
+    rec_kcal_low = max(round(bmr * 1.05), round(tdee - (rec_high * 7700.0 / 7.0)))
+    rec_kcal_high = max(rec_kcal_low + 50, round(tdee - (rec_low * 7700.0 / 7.0)))
+
+    low_str = f"{rec_kcal_low:,}".replace(",", ".")
+    high_str = f"{rec_kcal_high:,}".replace(",", ".")
+    return (
+        f"Seçtiğin hız agresif (haftada vücut ağırlığının %{pct_bw:.2f}'i, günlük ~{round(daily_deficit)} kcal açık). "
+        f"Kas kütlesini ve antrenman performansını korumak için {rec_low:.1f}–{rec_high:.1f} kg/hafta "
+        f"(~{low_str}–{high_str} kcal) bandı önerilir."
+    )
+
+
+def calculate_profile_targets(data: dict[str, Any]) -> dict[str, Any]:
+    """Compute BMR, TDEE, muscle-preserving macros, and optional deficit_warning.
+
+    Uses standard Mifflin-St Jeor for BMR, standard activity multipliers for TDEE,
+    weekly_loss_target_kg * 7700 / 7 for daily deficit, safe BMR floor,
+    2.0–2.2 g/kg protein, 0.7–0.8 g/kg healthy fat, and remaining calories from carbs.
     """
     age = int(data.get("age", 22))
     gender = str(data.get("gender", "male")).lower()
@@ -42,16 +80,15 @@ def calculate_profile_targets(data: dict[str, Any]) -> dict[str, int]:
         bmr_float = base - 78.0
     bmr = max(900, round(bmr_float))
 
-    # Activity multiplier refined slightly by training frequency & steps
-    mult = ACTIVITY_MULTIPLIERS.get(activity_level, 1.50)
-    # Fine-tune within modest bounds so 5 training days + 10k steps gives realistic TDEE
-    training_bonus = max(-0.04, min(0.08, (training_days - 3) * 0.02))
-    step_bonus = max(-0.03, min(0.06, ((step_goal - 8000) / 10000.0) * 0.05))
+    # Standard activity multiplier + subtle step/training refinement
+    mult = ACTIVITY_MULTIPLIERS.get(activity_level, 1.55)
+    training_bonus = max(-0.03, min(0.06, (training_days - 4) * 0.015))
+    step_bonus = max(-0.02, min(0.05, ((step_goal - 8000) / 10000.0) * 0.04))
     tdee = max(bmr + 150, round(bmr_float * (mult + training_bonus + step_bonus)))
 
     # Daily caloric deficit (positive weekly_loss = cutting, negative = bulking, 0 = maintenance)
     daily_deficit = (weekly_loss * 7700.0) / 7.0
-    min_safe_kcal = 1200 if gender == "female" else 1450
+    min_safe_kcal = max(1200 if gender == "female" else 1500, round(bmr * 1.03))
     target_calories = max(min_safe_kcal, round(tdee - daily_deficit))
 
     # Muscle-preserving protein (2.0–2.2 g/kg, capped reasonably if very high BMI vs target)
@@ -68,7 +105,6 @@ def calculate_profile_targets(data: dict[str, Any]) -> dict[str, int]:
     # Ensure protein + fat doesn't exceed target calories leaving < 50g carbs
     remaining_kcal_for_carbs = target_calories - (target_protein_g * 4) - (target_fat_g * 9)
     if remaining_kcal_for_carbs < 200:
-        # Gently trim fat down to 0.6 g/kg (min 40g) before lowering carbs
         target_fat_g = max(40, round(ref_weight_for_protein * 0.62))
         remaining_kcal_for_carbs = target_calories - (target_protein_g * 4) - (target_fat_g * 9)
 
@@ -86,6 +122,14 @@ def calculate_profile_targets(data: dict[str, Any]) -> dict[str, int]:
     raw_water = weight_kg * 35.0 + training_days * 120.0
     target_water_ml = max(2000, int(round(raw_water / 100.0) * 100))
 
+    deficit_warning = compute_deficit_warning(
+        weight_kg=weight_kg,
+        weekly_loss=weekly_loss,
+        bmr=bmr,
+        tdee=tdee,
+        target_calories=int(target_calories),
+    )
+
     return {
         "bmr": int(bmr),
         "tdee": int(tdee),
@@ -95,6 +139,7 @@ def calculate_profile_targets(data: dict[str, Any]) -> dict[str, int]:
         "target_fat_g": int(target_fat_g),
         "target_fiber_g": int(target_fiber_g),
         "target_water_ml": int(target_water_ml),
+        "deficit_warning": deficit_warning,
     }
 
 
@@ -108,8 +153,6 @@ def compute_food_macros(
     All *_per_100g values on a food record correspond to food['default_state'].
     - If default_state == 'raw' and user enters state == 'cooked':
       effective_grams = grams / cooked_weight_ratio
-      Example: Baldo Rice (ratio 2.8): 280g cooked -> 100g raw -> 356 kcal.
-      Example: Chicken Breast (ratio 0.75): 75g cooked -> 100g raw -> 114 kcal.
     - If default_state == 'cooked' and user enters state == 'raw':
       effective_grams = grams * cooked_weight_ratio
     """

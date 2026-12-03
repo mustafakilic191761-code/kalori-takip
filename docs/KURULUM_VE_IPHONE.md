@@ -43,10 +43,16 @@ Artık iPhone 17 ana ekranınızda normal bir iOS uygulaması gibi **Kalori Taki
 
 ---
 
-## 3. Windows Güvenlik Duvarı — 8080 Portu İzni (Tek Satır)
+## 3. Windows Güvenlik Duvarı — 8080 Portu İzni
 
 Bilgisayarda `http://localhost:8080` açılıyor ama iPhone 17'de sayfa yüklenmiyorsa Windows Güvenlik Duvarı `8080` portunu engelliyor demektir.
 
+### Yöntem 1: Tek Çift Tıklama (Önerilen)
+1. `C:\Users\LENOVO\AndroidStudioProjects\kalori-takip\scripts` klasörünü açın.
+2. **`iphone_izin_ver.bat`** dosyasına çift tıklayın.
+3. Windows Yönetici İzni (UAC) penceresi açıldığında **"Evet"** deyin. Kural otomatik eklenir ve doğrulama mesajı görünür.
+
+### Yöntem 2: Tek Satır PowerShell Komutu
 1. Başlat menüsüne **PowerShell** yazın, sağ tıklayıp **"Yönetici olarak çalıştır" (Run as Administrator)** seçin.
 2. Aşağıdaki **tek satırlık** komutu yapıştırıp `Enter`'a basın:
 
@@ -66,7 +72,8 @@ Remove-NetFirewallRule -DisplayName "Kalori Takip (Port 8080)"
 
 ## 4. Yerel AI (Ollama + RTX 4050) ve Disk Yapısı
 
-- **Model:** `qwen2.5:7b` (Türkçe fitness, beslenme ve koçluk için optimize yerel model, RTX 4050 6 GB GPU üzerinde hızlı çalışır).
+- **Varsayılan Model:** `gemma3:4b` (Türkçe akıcılığı yüksek, RTX 4050 6 GB VRAM'e **%100 GPU** olarak sığar, CPU taşması yapmadan çok hızlı yanıt verir).
+- **Yedek Model:** `qwen2.5:7b` de kurulu olarak `D:\kalori-takip-models` içinde hazırdır; isterseniz uygulama içi **Ayarlar** ekranından tek tıkla modeller arasında geçiş yapabilirsiniz.
 - **Model Depolama Yeri:** `D:\kalori-takip-models` (`OLLAMA_MODELS` kullanıcı ortam değişkeniyle sabitlenmiştir; böylece `C:` diskiniz dolmaz).
 - **Veritabanı:** Tüm öğünler, antrenmanlar, tartılar ve AI hafızası yalnızca `C:\Users\LENOVO\AndroidStudioProjects\kalori-takip\data\kalori_takip.db` dosyasında saklanır.
 - **Harici AI Seçeneği:** İsterseniz uygulama içi **Ayarlar** sayfasından tek tıkla Gemini, OpenAI, Groq veya başka bir OpenAI uyumlu API'ye geçebilirsiniz.
@@ -83,6 +90,6 @@ Her şeyin (Python, SQLite FTS5, Ollama, RTX 4050 GPU ve disk alanı) sağlıkl�
 
 ### Sık Karşılaşılan Durumlar
 - **iPhone'dan bir süre sonra bağlanamıyorum:** Modem yeniden başladıysa bilgisayarın yerel IP adresi değişmiş olabilir (örn. `.42` yerine `.45`). `baslat.bat` penceresindeki güncel adresi kontrol edin.
-- **8080 portu zaten kullanımda hatası:** `.\scripts\stop_app.ps1` çalıştırıp ardından tekrar `baslat.bat` açın (veya `.\scripts\start_app.ps1 -Restart` kullanın).
-- **AI Koç yanıt vermiyor / yavaş:** `ollama ps` veya `check_env.py` ile Ollama'nın açık ve `qwen2.5:7b` modelinin GPU'da yüklü olduğunu doğrulayın.
+- **8080 portu zaten kullanımda hatası:** `.\scripts\stop_app.ps1` çalıştırıp ardından tekrar `baslat.bat` açın (veya `.\scripts\start_app.ps1 -Restart` kullanın). `stop_app.ps1` güvenlik için yalnızca Kalori Takip (Python/uvicorn) sürecini kapatır; port başka bir uygulamaya aitse uyarır (`-Force` ile zorlanabilir).
+- **AI Koç yanıt vermiyor / yavaş:** `ollama ps` veya `check_env.py` ile Ollama'nın açık ve `gemma3:4b` modelinin %100 GPU'da yüklü olduğunu doğrulayın.
 - **Verilerimi nasıl yedeklerim?** Uygulama içinde **Ayarlar → Yedekle** butonundan tüm verilerinizi tek JSON dosyası olarak indirebilirsiniz.

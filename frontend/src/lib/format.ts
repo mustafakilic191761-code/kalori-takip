@@ -92,10 +92,76 @@ export const COACH_TOPICS: Array<{ key: string; label: string; short: string }> 
   { key: 'supplements', label: 'Supplement Yaklaşımı', short: 'Supplement' },
 ];
 
+export const SEED_FOOD_CATEGORIES: string[] = [
+  'Et & Tavuk',
+  'Balık & Deniz Ürünleri',
+  'Yumurta & Süt Ürünleri',
+  'Tahıl & Bakliyat',
+  'Ekmek & Hamur İşi',
+  'Sebze',
+  'Meyve',
+  'Yağ & Kuruyemiş',
+  'Baharat & Tuz',
+  'Ev Yemeği',
+  'Fast Food & Dışarıda',
+  'Tatlı & Atıştırmalık',
+  'İçecek',
+  'Supplement',
+  'Genel',
+];
+
+export interface KitchenMeasure {
+  key: string;
+  label: string;
+  grams: number;
+}
+
+export function getKitchenMeasuresForFood(food: Food): KitchenMeasure[] {
+  const n = normalizeTr(`${food.name} ${food.category}`);
+  const isOil = n.includes('yag') || n.includes('zeytinyagi') || n.includes('tereyag') || n.includes('hindistan cevizi');
+  const isSpiceOrSalt =
+    n.includes('tuz') ||
+    n.includes('biber') ||
+    n.includes('baharat') ||
+    n.includes('tarcin') ||
+    n.includes('kimyon') ||
+    n.includes('kekik') ||
+    n.includes('sumak') ||
+    n.includes('zerdecal') ||
+    n.includes('kore') ||
+    n.includes('nane');
+  const isDenseSpoon =
+    n.includes('yogurt') ||
+    n.includes('bal') ||
+    n.includes('pekmez') ||
+    n.includes('salca') ||
+    n.includes('fistik ezmesi') ||
+    n.includes('tahin') ||
+    n.includes('recel');
+  const isOat = n.includes('yulaf') || n.includes('granola') || n.includes('musli');
+  const isGrain = n.includes('pirinc') || n.includes('bulgur') || n.includes('mercimek') || n.includes('nohut') || n.includes('fasulye');
+
+  return [
+    { key: 'tutam', label: 'Tutam', grams: 0.5 },
+    { key: 'cay_kasigi', label: 'Çay Kaşığı', grams: isOil ? 4.5 : isSpiceOrSalt ? 3 : 5 },
+    { key: 'tatli_kasigi', label: 'Tatlı Kaşığı', grams: isOil ? 8 : 10 },
+    { key: 'yemek_kasigi', label: 'Yemek Kaşığı', grams: isOil ? 10 : isDenseSpoon ? 20 : 15 },
+    { key: 'avuc', label: 'Avuç', grams: 28 },
+    { key: 'kepce', label: 'Kepçe', grams: 130 },
+    { key: 'cay_bardagi', label: 'Çay Bardağı', grams: 100 },
+    { key: 'su_bardagi', label: 'Su Bardağı', grams: isOat ? 90 : isGrain ? 180 : 200 },
+  ];
+}
+
+export const CONTEXT_MODE_LABELS: Record<string, string> = {
+  general: 'Genel',
+  whatif: 'Bunu Yesem',
+  workout: 'Antrenman',
+  craving: 'Kriz Modu',
+};
+
 /**
  * Computes preview macros for a food item given weight in grams and state ('raw' | 'cooked').
- * Matches backend logic: food nutritional values are stored per 100g of its `default_state` (mostly raw).
- * If user picks cooked on a raw-default food, raw_equivalent_grams = grams / cooked_weight_ratio.
  */
 export function previewFoodMacros(food: Food, grams: number, state: FoodState) {
   const safeGrams = Math.max(0, Number.isFinite(grams) ? grams : 0);
@@ -120,14 +186,73 @@ export function previewFoodMacros(food: Food, grams: number, state: FoodState) {
   };
 }
 
+/**
+ * Turkish-safe normalization: maps uppercase Turkish characters BEFORE .toLowerCase()
+ * to avoid JS 'İ'.toLowerCase() === 'i\u0307' combining-dot mismatch.
+ */
 export function normalizeTr(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/ç/g, 'c')
-    .replace(/ğ/g, 'g')
-    .replace(/ı/g, 'i')
+  return (s || '')
     .replace(/İ/g, 'i')
-    .replace(/ö/g, 'o')
+    .replace(/I/g, 'i')
+    .replace(/Ğ/g, 'g')
+    .replace(/Ü/g, 'u')
+    .replace(/Ş/g, 's')
+    .replace(/Ö/g, 'o')
+    .replace(/Ç/g, 'c')
+    .toLowerCase()
+    .replace(/ı/g, 'i')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
     .replace(/ş/g, 's')
-    .replace(/ü/g, 'u');
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/\u0307/g, '');
+}
+
+export interface ModelBadgeMeta {
+  label: string;
+  tone: 'ollama' | 'cloud' | 'offline';
+  isOffline: boolean;
+}
+
+export function getModelBadgeMeta(modelUsed?: string | null): ModelBadgeMeta {
+  const raw = (modelUsed || '').trim();
+  const lower = raw.toLowerCase();
+  if (!raw || lower === 'offline-rag' || lower.includes('offline')) {
+    return {
+      label: 'Çevrimdışı RAG',
+      tone: 'offline',
+      isOffline: true,
+    };
+  }
+  if (lower.startsWith('ollama/')) {
+    return {
+      label: `Ollama ${raw.slice(7)}`,
+      tone: 'ollama',
+      isOffline: false,
+    };
+  }
+  if (lower.startsWith('gemini/')) {
+    return {
+      label: `Gemini ${raw.slice(7)}`,
+      tone: 'cloud',
+      isOffline: false,
+    };
+  }
+  if (lower.startsWith('openai_compat/') || lower.startsWith('openai/')) {
+    const clean = raw.split('/').slice(1).join('/');
+    return {
+      label: `API ${clean}`,
+      tone: 'cloud',
+      isOffline: false,
+    };
+  }
+  if (lower.includes('gemini') || lower.includes('gpt') || lower.includes('llama-3.3')) {
+    return { label: raw, tone: 'cloud', isOffline: false };
+  }
+  return {
+    label: `Ollama ${raw}`,
+    tone: 'ollama',
+    isOffline: false,
+  };
 }

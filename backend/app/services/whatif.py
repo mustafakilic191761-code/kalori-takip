@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Any
 
 from fastapi import HTTPException
@@ -100,13 +99,14 @@ def _compute_water_retention(
 
 
 def simulate_whatif(
-    conn: sqlite3.Connection,
+    conn: Any,
+    user_id: int,
     payload: dict[str, Any],
     ai_comment_fn: Any = None,
 ) -> dict[str, Any]:
     target_date = payload["date"]
-    profile = get_profile_dict(conn)
-    day = get_day_summary(conn, target_date)
+    profile = get_profile_dict(conn, user_id)
+    day = get_day_summary(conn, user_id, target_date)
 
     food_id = payload.get("food_id")
     unit_count = payload.get("unit_count")
@@ -114,7 +114,7 @@ def simulate_whatif(
     state = payload.get("state")
 
     if food_id is not None:
-        food = get_food_by_id(conn, int(food_id))
+        food = get_food_by_id(conn, int(food_id), user_id=user_id)
         active_state = state or food["default_state"] or "raw"
         if grams is None:
             if unit_count is not None:
@@ -298,20 +298,21 @@ def simulate_whatif(
         "fat_g": r1(after_remaining["fat_g"] + saved_tot["fat_g"]),
     }
 
-    # Next-day banking / walking equivalent option
+    # Next-day banking / walking equivalent option (consistent with carry_over_kcal!)
     weight_kg = float(profile["current_weight_kg"] or 80.0)
     kcal_per_walk_min = max(3.5, weight_kg * 0.058)  # brisk walk ~4.7 kcal/min for 82kg
     unbalanced_after_plan = max(0.0, -post_rebalance_remaining["calories"])
     ref_kcal_for_walk = overshoot_kcal if overshoot_kcal > 0 else 0.0
-    walk_minutes = int(round(ref_kcal_for_walk / kcal_per_walk_min)) if ref_kcal_for_walk > 0 else 0
 
     if overshoot_kcal <= 0:
         banking_explanation = (
             "Bugünkü bütçen zaten kurtarıyor, yarına herhangi bir kalori aktarman veya ekstra yürüyüş yapman gerekmiyor."
         )
         carry_over = 0
+        walk_minutes = 0
     elif rebalance_suggestions and unbalanced_after_plan <= 40:
         carry_over = int(round(overshoot_kcal))
+        walk_minutes = int(round(ref_kcal_for_walk / kcal_per_walk_min))
         banking_explanation = (
             f"Yukarıdaki planlı öğün revizyonunu tek tıkla uygularsan bugün sıfır aşım ile kapanır! "
             f"Eğer planlı öğünlerine hiç dokunmak istemezsen yarın veya önümüzdeki 2 günde toplam ~{carry_over} kcal "
@@ -319,11 +320,11 @@ def simulate_whatif(
         )
     else:
         carry_over = int(round(unbalanced_after_plan if rebalance_suggestions else overshoot_kcal))
-        walk_rem = int(round(carry_over / kcal_per_walk_min))
+        walk_minutes = int(round(carry_over / kcal_per_walk_min))
         banking_explanation = (
             f"Kalan {carry_over} kcal fazlayı telafi etmek için yarın kendini aç bırakma; önümüzdeki 2 güne bölüp "
-            f"günlük ~{round(carry_over/2)} kcal karbonhidrattan kısabilir veya ~{walk_rem} dk ek tempolu yürüyüş "
-            f"(yaklaşık +{round(walk_rem * 105):,} adım) ile haftalık ortalamanı tamamen dengeleyebilirsin."
+            f"günlük ~{round(carry_over/2)} kcal karbonhidrattan kısabilir veya ~{walk_minutes} dk ek tempolu yürüyüş "
+            f"(yaklaşık +{round(walk_minutes * 105):,} adım) ile haftalık ortalamanı tamamen dengeleyebilirsin."
         )
 
     next_day_banking_option = {
@@ -332,7 +333,7 @@ def simulate_whatif(
         "explanation": banking_explanation,
     }
 
-    # Default warm coach commentary (and optional LLM enhancement)
+    # Default warm coach commentary (LLM enhancement happens outside DB lock in router/wrapper!)
     ai_commentary = _build_default_whatif_commentary(
         profile=profile,
         food_label=food_label,
@@ -343,10 +344,12 @@ def simulate_whatif(
         rebalance_suggestions=rebalance_suggestions,
         post_rebalance_remaining=post_rebalance_remaining,
     )
+    model_used = "default-template"
+    fallback_reason: str | None = None
 
     if payload.get("include_ai_comment", True) and ai_comment_fn is not None:
         try:
-            llm_text = ai_comment_fn(
+            res = ai_comment_fn(
                 conn=conn,
                 food_label=food_label,
                 extra_macros=extra_macros,
@@ -356,10 +359,18 @@ def simulate_whatif(
                 rebalance_suggestions=rebalance_suggestions,
                 post_rebalance_remaining=post_rebalance_remaining,
             )
-            if llm_text:
-                ai_commentary = llm_text
-        except Exception:
-            pass
+            if isinstance(res, tuple):
+                llm_text, llm_model, llm_err = res
+                if llm_text:
+                    ai_commentary = llm_text
+                    model_used = llm_model
+                else:
+                    fallback_reason = llm_err
+            elif res:
+                ai_commentary = res
+                model_used = "llm"
+        except Exception as exc:
+            fallback_reason = str(exc)
 
     return {
         "food_label": food_label,
@@ -373,6 +384,8 @@ def simulate_whatif(
         "post_rebalance_remaining": post_rebalance_remaining,
         "next_day_banking_option": next_day_banking_option,
         "ai_commentary": ai_commentary,
+        "model_used": model_used,
+        "fallback_reason": fallback_reason,
     }
 
 
@@ -413,12 +426,33 @@ def _build_default_whatif_commentary(
     )
 
 
-def apply_whatif_plan(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+def apply_whatif_plan(conn: Any, user_id: int, payload: dict[str, Any]) -> dict[str, Any]:
     target_date = payload["date"]
     extra = payload["extra_entry"]
+    adjustments = payload.get("adjustments", [])
+
+    # Security & atomicity guard: verify ALL target planned entries belong to THIS user first!
+    for adj in adjustments:
+        entry_id = int(adj["entry_id"])
+        row = conn.execute(
+            "SELECT id FROM nutrition_entries WHERE id = ? AND user_id = ? AND date = ? AND status = 'planned'",
+            (entry_id, user_id, target_date),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Planlı öğün bulunamadı veya bu kullanıcıya ait değil (id={entry_id}).",
+            )
+
+    # Preserve estimated sodium for custom entries if client omitted sodium_mg
+    sodium_mg = extra.get("sodium_mg")
+    if sodium_mg is None and extra.get("food_id") is None:
+        cal_est = float(extra.get("calories") or 0.0)
+        sodium_mg = r1(cal_est * 1.4) if cal_est > 0 else 0.0
 
     added = create_nutrition_entry(
         conn,
+        user_id,
         {
             "date": target_date,
             "meal_type": extra.get("meal_type") or "ara_ogun",
@@ -431,25 +465,25 @@ def apply_whatif_plan(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict
             "protein_g": extra.get("protein_g"),
             "carbs_g": extra.get("carbs_g"),
             "fat_g": extra.get("fat_g"),
-            "sodium_mg": extra.get("sodium_mg"),
+            "sodium_mg": sodium_mg,
             "notes": extra.get("notes") or "What-If dinamik dengeleme ile eklendi",
         },
     )
 
     adjusted = 0
-    for adj in payload.get("adjustments", []):
+    for adj in adjustments:
         entry_id = int(adj["entry_id"])
         new_grams = float(adj["new_grams"])
-        row = conn.execute("SELECT id FROM nutrition_entries WHERE id = ?", (entry_id,)).fetchone()
-        if row is None:
-            continue
         if new_grams <= 0:
-            conn.execute("DELETE FROM nutrition_entries WHERE id = ?", (entry_id,))
+            conn.execute(
+                "DELETE FROM nutrition_entries WHERE id = ? AND user_id = ? AND date = ? AND status = 'planned'",
+                (entry_id, user_id, target_date),
+            )
         else:
-            patch_nutrition_entry(conn, entry_id, {"grams": new_grams})
+            patch_nutrition_entry(conn, user_id, entry_id, {"grams": new_grams})
         adjusted += 1
 
-    updated_day = get_day_summary(conn, target_date)
+    updated_day = get_day_summary(conn, user_id, target_date)
     return {
         "status": "ok",
         "added_entry_id": added["id"],
@@ -570,8 +604,8 @@ _RESCUE_SNACKS: list[dict[str, Any]] = [
 ]
 
 
-def get_craving_rescue(conn: sqlite3.Connection, target_date: str) -> dict[str, Any]:
-    day = get_day_summary(conn, target_date)
+def get_craving_rescue(conn: Any, user_id: int, target_date: str) -> dict[str, Any]:
+    day = get_day_summary(conn, user_id, target_date)
     rem_cal = r1(day["targets"]["calories"] - day["totals_all"]["calories"])
     rem_pro = r1(day["targets"]["protein_g"] - day["totals_all"]["protein_g"])
     # Also consider remaining vs eaten only if planned == 0

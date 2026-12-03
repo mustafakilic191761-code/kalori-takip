@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   BookmarkPlus,
   Check,
   Layers,
   Loader2,
+  Pencil,
   Plus,
   Search,
   Star,
@@ -18,25 +19,40 @@ import type {
   NutritionDayResponse,
 } from '../types/api';
 import { api } from '../lib/api';
-import { MEAL_LABELS, MEAL_ORDER, fmtDateTr, fmtNum } from '../lib/format';
+import { MEAL_LABELS, MEAL_ORDER, SEED_FOOD_CATEGORIES, fmtDateTr, fmtNum } from '../lib/format';
 import { AddFoodModal } from '../components/AddFoodModal';
 import { CustomFoodModal } from '../components/CustomFoodModal';
 
 interface NutritionPageProps {
   selectedDate: string;
+  profileVersion: number;
   initialMealType?: MealType;
   onToast: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
-const MARKET_FILTERS = ['Tümü', 'BİM', 'A101', 'Migros', 'CarrefourSA', 'Ev Yemeği', 'Dışarıda'];
+const MARKET_FILTERS = [
+  'Tümü',
+  'BİM',
+  'A101',
+  'Migros',
+  'CarrefourSA',
+  'ŞOK',
+  'Online',
+  'Ev Yemeği',
+  'Dışarıda',
+  'Genel',
+  'Özel',
+];
 
 export const NutritionPage: React.FC<NutritionPageProps> = ({
   selectedDate,
+  profileVersion,
   initialMealType = 'ogle',
   onToast,
 }) => {
   const [subTab, setSubTab] = useState<'catalog' | 'templates'>('catalog');
   const [foods, setFoods] = useState<Food[]>([]);
+  const [allCategories, setAllCategories] = useState<string[]>(SEED_FOOD_CATEGORIES);
   const [loadingFoods, setLoadingFoods] = useState(true);
   const [query, setQuery] = useState('');
   const [market, setMarket] = useState('Tümü');
@@ -45,12 +61,25 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
 
   const [selectedFood, setSelectedFood] = useState<Food | null>(null);
   const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [editingCustomFood, setEditingCustomFood] = useState<Food | null>(null);
 
   const [templates, setTemplates] = useState<MealTemplate[]>([]);
   const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [dayData, setDayData] = useState<NutritionDayResponse | null>(null);
   const [newTplName, setNewTplName] = useState('');
   const [sourceMealType, setSourceMealType] = useState<MealType>(initialMealType);
+
+  // Load unfiltered category list ONCE so choosing a category never wipes out other options!
+  useEffect(() => {
+    api
+      .getFoods()
+      .then((all) => {
+        const set = new Set<string>(SEED_FOOD_CATEGORIES);
+        all.forEach((f) => f.category && set.add(f.category));
+        setAllCategories(Array.from(set).sort((a, b) => a.localeCompare(b, 'tr')));
+      })
+      .catch(() => {});
+  }, []);
 
   const loadFoods = useCallback(async () => {
     setLoadingFoods(true);
@@ -62,6 +91,11 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
         favorites_only: favoritesOnly,
       });
       setFoods(list);
+      if (!query.trim() && market === 'Tümü' && !category && !favoritesOnly && list.length > 0) {
+        const set = new Set<string>(SEED_FOOD_CATEGORIES);
+        list.forEach((f) => f.category && set.add(f.category));
+        setAllCategories(Array.from(set).sort((a, b) => a.localeCompare(b, 'tr')));
+      }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Besin kataloğu yüklenemedi.');
     } finally {
@@ -91,13 +125,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
 
   useEffect(() => {
     loadTemplatesAndDay();
-  }, [loadTemplatesAndDay]);
-
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    foods.forEach((f) => f.category && set.add(f.category));
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr'));
-  }, [foods]);
+  }, [loadTemplatesAndDay, profileVersion]);
 
   const handleToggleFavorite = async (food: Food, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -115,15 +143,32 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
     }
   };
 
+  const handleDeleteCustomFood = async (food: Food, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await api.deleteFood(food.id);
+      setFoods((prev) => prev.filter((item) => item.id !== food.id));
+      onToast('info', `"${food.name}" özel besini silindi.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Özel besin silinemedi.');
+    }
+  };
+
   const handleAddEntry = async (payload: Parameters<typeof api.createNutritionEntry>[0]) => {
-    await api.createNutritionEntry(payload);
-    onToast(
-      'success',
-      payload.status === 'eaten'
-        ? 'Besin "Yedim ✓" olarak günlüğe eklendi.'
-        : 'Besin bugünün planına eklendi.'
-    );
-    loadTemplatesAndDay();
+    try {
+      await api.createNutritionEntry(payload);
+      onToast(
+        'success',
+        payload.status === 'eaten'
+          ? 'Besin "Yedim ✓" olarak günlüğe eklendi.'
+          : 'Besin bugünün planına eklendi.'
+      );
+      loadTemplatesAndDay();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Besin eklenemedi.';
+      onToast('error', msg);
+      throw err;
+    }
   };
 
   const handleSaveCurrentMealAsTemplate = async () => {
@@ -184,6 +229,8 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
     }
   };
 
+  const displayRemaining = dayData?.remaining_all ?? dayData?.remaining;
+
   return (
     <div className="space-y-4">
       {/* Header & Sub-tab Switcher */}
@@ -194,10 +241,15 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
           </h1>
           <p className="text-xs text-zinc-400">
             Seçili gün: <span className="text-emerald-300 font-semibold">{fmtDateTr(selectedDate)}</span>
-            {dayData && (
+            {displayRemaining && (
               <span className="ml-2 tabular-nums">
-                • Kalan: <strong className="text-zinc-200">{fmtNum(Math.round(dayData.remaining.calories))} kcal</strong>
-                {' '}({fmtNum(Math.round(dayData.remaining.protein_g))}g P)
+                • Plan Dahil Kalan:{' '}
+                <strong
+                  className={displayRemaining.calories < 0 ? 'text-rose-300' : 'text-zinc-200'}
+                >
+                  {fmtNum(Math.round(displayRemaining.calories))} kcal
+                </strong>{' '}
+                ({fmtNum(Math.round(displayRemaining.protein_g))}g P)
               </span>
             )}
           </p>
@@ -230,7 +282,10 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
           </div>
 
           <button
-            onClick={() => setCustomModalOpen(true)}
+            onClick={() => {
+              setEditingCustomFood(null);
+              setCustomModalOpen(true);
+            }}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/35 text-emerald-300 text-xs font-bold shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -251,7 +306,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="220+ Türk & market besininde ara (örn. baldo pirinç, tavuk göğsü, lor, lahmacun)..."
+                  placeholder="380+ Türk & market besininde ara (baldo pirinç, tavuk, sofra tuzu, lahmacun...)"
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-zinc-950/90 border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -260,10 +315,10 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
-                  className="flex-1 sm:w-44 rounded-xl bg-zinc-950/90 border border-zinc-800 px-3 py-2.5 text-xs text-zinc-200 focus:outline-none focus:border-emerald-500"
+                  className="flex-1 sm:w-48 rounded-xl bg-zinc-950/90 border border-zinc-800 px-3 py-2.5 text-xs text-zinc-200 focus:outline-none focus:border-emerald-500"
                 >
                   <option value="">Tüm Kategoriler</option>
-                  {categories.map((c) => (
+                  {allCategories.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
@@ -278,7 +333,9 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                       : 'bg-zinc-950/90 border-zinc-800 text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-amber-400 text-amber-400' : ''}`} />
+                  <Star
+                    className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-amber-400 text-amber-400' : ''}`}
+                  />
                   Favoriler
                 </button>
               </div>
@@ -309,19 +366,39 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
               Besinler yükleniyor...
             </div>
           ) : foods.length === 0 ? (
-            <div className="card-athletic rounded-2xl p-8 text-center space-y-2">
-              <p className="text-sm font-semibold text-zinc-300">Aramanla eşleşen besin bulunamadı.</p>
-              <button
-                onClick={() => setCustomModalOpen(true)}
-                className="px-4 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-bold"
-              >
-                + Kendi Ürününü Ekle
-              </button>
+            <div className="card-athletic rounded-2xl p-8 text-center space-y-2.5">
+              <p className="text-sm font-semibold text-zinc-300">
+                Aramanla eşleşen besin bulunamadı.
+              </p>
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                {(query || market !== 'Tümü' || category || favoritesOnly) && (
+                  <button
+                    onClick={() => {
+                      setQuery('');
+                      setMarket('Tümü');
+                      setCategory('');
+                      setFavoritesOnly(false);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-200 text-xs font-semibold"
+                  >
+                    Filtreleri Temizle
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    setEditingCustomFood(null);
+                    setCustomModalOpen(true);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-bold"
+                >
+                  + Kendi Ürününü Ekle
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-2">
               <p className="text-xs text-zinc-500 px-1">
-                {foods.length} besin listeleniyor • Eklemek için bir ürüne tıkla (varsayılan Çiğ tartım)
+                {foods.length} besin listeleniyor • Eklemek için bir ürüne tıkla (gram, birim veya tutam/kaşık/bardak)
               </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {foods.map((food) => (
@@ -347,7 +424,33 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
+                        {food.is_custom && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingCustomFood(food);
+                                setCustomModalOpen(true);
+                              }}
+                              className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-500 hover:text-cyan-300 transition-colors"
+                              aria-label="Özel ürünü düzenle"
+                              title="Düzenle"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => handleDeleteCustomFood(food, e)}
+                              className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-500 hover:text-rose-400 transition-colors"
+                              aria-label="Özel ürünü sil"
+                              title="Sil"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => handleToggleFavorite(food, e)}
@@ -383,10 +486,10 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                       </div>
                       <span className="text-zinc-400 text-[11px] shrink-0">
                         {food.unit_name && food.unit_grams
-                          ? `1 ${food.unit_name} = ${fmtNum(food.unit_grams)}g`
+                          ? `1 ${food.unit_name} = ${fmtNum(food.unit_grams, food.unit_grams < 5 ? 1 : 0)}g`
                           : food.default_state === 'raw'
                           ? 'Çiğ baz'
-                          : 'Hazır'}
+                          : 'Pişmiş / Hazır'}
                       </span>
                     </div>
                   </div>
@@ -398,7 +501,6 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
       ) : (
         /* Templates Sub-Tab */
         <div className="space-y-4">
-          {/* Save Existing Meal as Template */}
           <div className="card-athletic rounded-2xl p-4 space-y-3">
             <div className="flex items-center gap-2">
               <BookmarkPlus className="w-4 h-4 text-emerald-400" />
@@ -450,7 +552,10 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {templates.map((tpl) => (
-                <div key={tpl.id} className="card-athletic rounded-2xl p-4 flex flex-col justify-between gap-3">
+                <div
+                  key={tpl.id}
+                  className="card-athletic rounded-2xl p-4 flex flex-col justify-between gap-3"
+                >
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -471,16 +576,25 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                       </button>
                     </div>
                     <div className="flex items-center gap-3 mt-2 text-[11px] tabular-nums">
-                      <span className="text-cyan-300 font-semibold">P {fmtNum(tpl.total_protein_g, 0)}g</span>
-                      <span className="text-amber-300 font-semibold">K {fmtNum(tpl.total_carbs_g, 0)}g</span>
-                      <span className="text-rose-300 font-semibold">Y {fmtNum(tpl.total_fat_g, 0)}g</span>
+                      <span className="text-cyan-300 font-semibold">
+                        P {fmtNum(tpl.total_protein_g, 0)}g
+                      </span>
+                      <span className="text-amber-300 font-semibold">
+                        K {fmtNum(tpl.total_carbs_g, 0)}g
+                      </span>
+                      <span className="text-rose-300 font-semibold">
+                        Y {fmtNum(tpl.total_fat_g, 0)}g
+                      </span>
                     </div>
                     <ul className="mt-2.5 space-y-1 text-xs text-zinc-400">
                       {(tpl.items || []).map((item, i) => (
                         <li key={i} className="flex justify-between">
-                          <span className="truncate">{item.food_name || `Besin #${item.food_id}`}</span>
+                          <span className="truncate">
+                            {item.food_name || `Besin #${item.food_id}`}
+                          </span>
                           <span className="tabular-nums text-zinc-300 ml-2 shrink-0">
-                            {fmtNum(item.grams)}g ({item.state === 'cooked' ? 'pişmiş' : 'çiğ'})
+                            {fmtNum(item.grams, item.grams < 5 ? 1 : 0)}g (
+                            {item.state === 'cooked' ? 'pişmiş' : 'çiğ'})
                           </span>
                         </li>
                       ))}
@@ -520,11 +634,16 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
 
       {customModalOpen && (
         <CustomFoodModal
-          onClose={() => setCustomModalOpen(false)}
-          onCreated={(food) => {
-            onToast('success', `"${food.name}" kataloğa eklendi.`);
+          editFood={editingCustomFood}
+          availableCategories={allCategories}
+          onClose={() => {
+            setCustomModalOpen(false);
+            setEditingCustomFood(null);
+          }}
+          onSaved={(food, isEdit) => {
+            onToast('success', isEdit ? `"${food.name}" güncellendi.` : `"${food.name}" kataloğa eklendi.`);
             loadFoods();
-            setSelectedFood(food);
+            if (!isEdit) setSelectedFood(food);
           }}
         />
       )}

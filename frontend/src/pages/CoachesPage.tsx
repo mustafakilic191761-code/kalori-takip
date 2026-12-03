@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
   Bot,
@@ -12,6 +12,7 @@ import {
 import type { Coach, CoachCompareResponse } from '../types/api';
 import { api } from '../lib/api';
 import { COACH_TOPICS } from '../lib/format';
+import { useModalBehavior } from '../lib/useModal';
 
 interface CoachesPageProps {
   onAskCoach: (prompt: string) => void;
@@ -21,15 +22,30 @@ interface CoachesPageProps {
 export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast }) => {
   const [tab, setTab] = useState<'profiles' | 'compare'>('profiles');
   const [coaches, setCoaches] = useState<Coach[]>([]);
+  const [allSchools, setAllSchools] = useState<string[]>([]);
   const [loadingCoaches, setLoadingCoaches] = useState(true);
   const [query, setQuery] = useState('');
   const [schoolFilter, setSchoolFilter] = useState('');
   const [selectedCoach, setSelectedCoach] = useState<Coach | null>(null);
 
+  useModalBehavior(Boolean(selectedCoach), () => setSelectedCoach(null));
+
   // Topic Compare State
   const [activeTopic, setActiveTopic] = useState<string>(COACH_TOPICS[0].key);
   const [compareData, setCompareData] = useState<CoachCompareResponse | null>(null);
   const [loadingCompare, setLoadingCompare] = useState(false);
+
+  // Load full unfiltered school list once so selecting a school never erases other options!
+  useEffect(() => {
+    api
+      .getCoaches()
+      .then((all) => {
+        const set = new Set<string>();
+        all.forEach((c) => c.school && set.add(c.school));
+        setAllSchools(Array.from(set).sort((a, b) => a.localeCompare(b, 'tr')));
+      })
+      .catch(() => {});
+  }, []);
 
   const loadCoaches = useCallback(async () => {
     setLoadingCoaches(true);
@@ -39,6 +55,11 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
         school: schoolFilter || undefined,
       });
       setCoaches(list);
+      if (!query.trim() && !schoolFilter && list.length > 0) {
+        const set = new Set<string>();
+        list.forEach((c) => c.school && set.add(c.school));
+        setAllSchools(Array.from(set).sort((a, b) => a.localeCompare(b, 'tr')));
+      }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Koç kütüphanesi yüklenemedi.');
     } finally {
@@ -73,12 +94,6 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
     };
   }, [tab, activeTopic, onToast]);
 
-  const schools = useMemo(() => {
-    const set = new Set<string>();
-    coaches.forEach((c) => c.school && set.add(c.school));
-    return Array.from(set);
-  }, [coaches]);
-
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -98,7 +113,9 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
           <button
             onClick={() => setTab('profiles')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 ${
-              tab === 'profiles' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
+              tab === 'profiles'
+                ? 'bg-emerald-500 text-zinc-950'
+                : 'text-zinc-400 hover:text-zinc-100'
             }`}
           >
             <Users className="w-3.5 h-3.5" />
@@ -107,7 +124,9 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
           <button
             onClick={() => setTab('compare')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 ${
-              tab === 'compare' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
+              tab === 'compare'
+                ? 'bg-emerald-500 text-zinc-950'
+                : 'text-zinc-400 hover:text-zinc-100'
             }`}
           >
             <Scale className="w-3.5 h-3.5" />
@@ -136,7 +155,7 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
               className="sm:w-56 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-200"
             >
               <option value="">Tüm Ekoller</option>
-              {schools.map((s) => (
+              {allSchools.map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>
@@ -147,6 +166,21 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
           {loadingCoaches ? (
             <div className="py-12 flex justify-center text-zinc-400">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-400" />
+            </div>
+          ) : coaches.length === 0 ? (
+            <div className="card-athletic rounded-2xl p-8 text-center space-y-3">
+              <p className="text-sm font-semibold text-zinc-300">
+                Aramanla eşleşen sporcu veya koç bulunamadı.
+              </p>
+              <button
+                onClick={() => {
+                  setQuery('');
+                  setSchoolFilter('');
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-bold"
+              >
+                Filtreleri Temizle
+              </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -196,7 +230,6 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
       ) : (
         /* TOPIC COMPARISON MATRIX TAB */
         <div className="space-y-4">
-          {/* 9 Topic Pills */}
           <div className="flex items-center gap-1.5 flex-wrap">
             {COACH_TOPICS.map((t) => (
               <button
@@ -219,7 +252,6 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
             </div>
           ) : compareData ? (
             <div className="space-y-4">
-              {/* Scientific Verdict Hero Card */}
               <div className="rounded-2xl bg-gradient-to-br from-emerald-500/15 via-cyan-500/8 to-zinc-900 border border-emerald-500/35 p-5 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -245,7 +277,6 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
                 </p>
               </div>
 
-              {/* Side-by-Side Coach Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 {(compareData.entries || []).map((entry) => (
                   <div
@@ -286,7 +317,7 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
             className="absolute inset-0 bg-black/75 backdrop-blur-sm"
             onClick={() => setSelectedCoach(null)}
           />
-          <div className="relative w-full sm:max-w-xl bg-[#121216] border border-zinc-800 rounded-t-3xl sm:rounded-2xl p-5 safe-bottom max-h-[90vh] overflow-y-auto space-y-4 shadow-2xl">
+          <div className="relative w-full sm:max-w-xl bg-[#121216] border border-zinc-800 rounded-t-3xl sm:rounded-2xl p-5 safe-bottom max-h-[92dvh] overflow-y-auto space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300">
@@ -314,7 +345,10 @@ export const CoachesPage: React.FC<CoachesPageProps> = ({ onAskCoach, onToast })
                   <BookOpen className="w-3.5 h-3.5 text-emerald-400" /> Konu Bazlı Yaklaşımları
                 </h3>
                 {selectedCoach.stances!.map((st, idx) => (
-                  <div key={idx} className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-3 space-y-1">
+                  <div
+                    key={idx}
+                    className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-3 space-y-1"
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-zinc-100">
                         {st.topic_title ||

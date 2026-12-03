@@ -3,18 +3,22 @@ import {
   Activity,
   Bot,
   ChevronRight,
+  Crown,
   Dumbbell,
   Flame,
   LayoutGrid,
+  LogOut,
   Scale,
   Settings,
   Sparkles,
+  User as UserIcon,
   Users,
   Utensils,
   X,
   Zap,
 } from 'lucide-react';
-import type { HealthResponse, Profile } from '../types/api';
+import type { AuthUser, HealthResponse, Profile } from '../types/api';
+import { useModalBehavior } from '../lib/useModal';
 
 export type NavTab =
   | 'dashboard'
@@ -29,6 +33,8 @@ export type NavTab =
 interface LayoutProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  user: AuthUser;
+  onLogout: () => void;
   profile: Profile | null;
   health: HealthResponse | null;
   onOpenCravingRescue: () => void;
@@ -41,7 +47,6 @@ interface NavItem {
   shortLabel: string;
   icon: React.FC<{ className?: string }>;
   accent?: string;
-  badge?: string;
 }
 
 const ALL_NAV_ITEMS: NavItem[] = [
@@ -58,19 +63,73 @@ const ALL_NAV_ITEMS: NavItem[] = [
 const MOBILE_PRIMARY_TABS: NavTab[] = ['dashboard', 'nutrition', 'whatif', 'workout', 'chat'];
 const MOBILE_MORE_TABS: NavTab[] = ['weight', 'coaches', 'settings'];
 
+function getHealthAiSummary(health: HealthResponse | null): {
+  aiReady: boolean;
+  providerLabel: string;
+  modelLabel: string;
+  subLabel: string;
+} {
+  if (!health) {
+    return {
+      aiReady: false,
+      providerLabel: 'Sunucu',
+      modelLabel: 'Bağlanıyor...',
+      subLabel: 'Bağlantı kontrol ediliyor',
+    };
+  }
+  const provider = health.ai_provider || 'ollama';
+  const aiReady =
+    typeof health.ai_ready === 'boolean'
+      ? health.ai_ready
+      : provider === 'ollama'
+      ? Boolean(health.ollama_connected)
+      : false;
+  const activeModel =
+    health.active_model || (provider === 'ollama' ? health.ollama_model || 'gemma3:4b' : 'model yok');
+
+  const providerLabel =
+    provider === 'ollama'
+      ? 'Ollama'
+      : provider === 'gemini'
+      ? 'Gemini'
+      : provider === 'openai_compat'
+      ? 'API'
+      : provider.toUpperCase();
+
+  return {
+    aiReady,
+    providerLabel,
+    modelLabel: `${providerLabel} • ${activeModel}`,
+    subLabel: aiReady
+      ? provider === 'ollama'
+        ? 'Yerel GPU AI Hazır'
+        : 'Bulut AI Hazır'
+      : 'Çevrimdışı RAG Modu',
+  };
+}
+
 export const Layout: React.FC<LayoutProps> = ({
   activeTab,
   onSelectTab,
+  user,
+  onLogout,
   profile,
   health,
   onOpenCravingRescue,
   children,
 }) => {
   const [moreOpen, setMoreOpen] = useState(false);
+  useModalBehavior(moreOpen, () => setMoreOpen(false));
 
-  const aiReady = health ? (health.ai_provider === 'ollama' ? health.ollama_connected : true) : false;
+  const aiSummary = getHealthAiSummary(health);
   const activeItem = ALL_NAV_ITEMS.find((n) => n.id === activeTab) || ALL_NAV_ITEMS[0];
   const isMoreActive = MOBILE_MORE_TABS.includes(activeTab);
+  const isChatTab = activeTab === 'chat';
+
+  const hasQuotaLimit = !user.is_admin && typeof user.daily_ai_limit === 'number' && user.daily_ai_limit > 0;
+  const aiUsed = user.daily_ai_used ?? 0;
+  const aiLimit = user.daily_ai_limit ?? 40;
+  const quotaPct = hasQuotaLimit ? Math.min(100, Math.round((aiUsed / aiLimit) * 100)) : 0;
 
   const handleSelect = (tab: NavTab) => {
     onSelectTab(tab);
@@ -78,28 +137,34 @@ export const Layout: React.FC<LayoutProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100 flex">
+    <div
+      className={`min-h-[100dvh] bg-[#09090b] text-zinc-100 flex ${
+        isChatTab ? 'h-[100dvh] overflow-hidden' : ''
+      }`}
+    >
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 border-r border-zinc-800/80 bg-[#0c0c0f]/95 backdrop-blur-xl z-30">
         {/* Brand */}
-        <div className="px-5 pt-6 pb-5 border-b border-zinc-800/60">
+        <div className="px-5 pt-5 pb-4 border-b border-zinc-800/60">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500/20 via-cyan-500/15 to-amber-500/15 border border-emerald-500/30 flex items-center justify-center shadow-lg shadow-emerald-950/40">
               <Zap className="w-5 h-5 text-emerald-400 fill-emerald-400/20" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="font-bold text-base tracking-tight text-zinc-50 leading-none">
                 Kalori Takip
               </h1>
-              <p className="text-[11px] text-zinc-400 mt-1">
-                {profile?.name ? `${profile.name} • Cutting OS` : 'Kişisel Fitness OS'}
+              <p className="text-[11px] text-zinc-400 mt-1 truncate">
+                {profile?.target_calories
+                  ? `${Math.round(profile.target_calories)} kcal hedef`
+                  : 'Kişisel Fitness OS'}
               </p>
             </div>
           </div>
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+        <nav className="flex-1 px-3 py-3.5 space-y-1 overflow-y-auto">
           {ALL_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -129,14 +194,14 @@ export const Layout: React.FC<LayoutProps> = ({
           })}
         </nav>
 
-        {/* Quick Craving Rescue + AI Engine Status */}
-        <div className="p-3.5 border-t border-zinc-800/60 space-y-2.5">
+        {/* Bottom Area: Craving Rescue + AI Engine + User Card & Logout */}
+        <div className="p-3 border-t border-zinc-800/60 space-y-2">
           <button
             onClick={onOpenCravingRescue}
-            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500/15 to-rose-500/10 hover:from-amber-500/25 hover:to-rose-500/20 border border-amber-500/25 text-amber-200 text-xs font-semibold transition-all"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gradient-to-r from-amber-500/15 to-rose-500/10 hover:from-amber-500/25 hover:to-rose-500/20 border border-amber-500/25 text-amber-200 text-xs font-semibold transition-all"
           >
             <span className="flex items-center gap-2">
-              <Zap className="w-4 h-4 text-amber-400" />
+              <Zap className="w-3.5 h-3.5 text-amber-400" />
               Acil Açlık Kriz Modu
             </span>
             <ChevronRight className="w-3.5 h-3.5 opacity-70" />
@@ -148,49 +213,129 @@ export const Layout: React.FC<LayoutProps> = ({
           >
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
-                aiReady
+                aiSummary.aiReady
                   ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
                   : 'bg-amber-400'
               }`}
             />
             <div className="text-left min-w-0 flex-1">
               <p className="text-[11px] font-semibold text-zinc-200 truncate">
-                {health?.ai_provider === 'ollama'
-                  ? `Ollama • ${health.ollama_model || 'qwen2.5:7b'}`
-                  : health?.ai_provider
-                  ? `AI: ${health.ai_provider.toUpperCase()}`
-                  : 'Sunucu Bağlantısı'}
+                {aiSummary.modelLabel}
               </p>
-              <p className="text-[10px] text-zinc-500 truncate">
-                {aiReady ? 'Yerel/API AI Hazır' : 'Çevrimdışı RAG Modu'}
-              </p>
+              <p className="text-[10px] text-zinc-500 truncate">{aiSummary.subLabel}</p>
             </div>
             <Activity className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
           </button>
+
+          {/* Active User Card + Role / AI Quota + Logout */}
+          <div className="rounded-xl bg-zinc-900/90 border border-zinc-800/90 p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border ${
+                    user.is_admin
+                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  }`}
+                >
+                  {user.is_admin ? <Crown className="w-3.5 h-3.5" /> : <UserIcon className="w-3.5 h-3.5" />}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-xs font-bold text-zinc-100 truncate">{user.display_name}</p>
+                    {user.is_admin && (
+                      <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-extrabold text-amber-300 uppercase shrink-0">
+                        Admin
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-zinc-500 truncate">@{user.username}</p>
+                </div>
+              </div>
+
+              <button
+                onClick={onLogout}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors shrink-0"
+                title="Çıkış Yap"
+                aria-label="Çıkış Yap"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+
+            {hasQuotaLimit && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] tabular-nums">
+                  <span className="text-zinc-400">Günlük AI Kotası</span>
+                  <span
+                    className={`font-bold ${
+                      quotaPct >= 100
+                        ? 'text-rose-400'
+                        : quotaPct >= 80
+                        ? 'text-amber-300'
+                        : 'text-emerald-300'
+                    }`}
+                  >
+                    {aiUsed}/{aiLimit} AI
+                  </span>
+                </div>
+                <div className="h-1 rounded-full bg-zinc-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      quotaPct >= 100
+                        ? 'bg-rose-500'
+                        : quotaPct >= 80
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-400'
+                    }`}
+                    style={{ width: `${quotaPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+      <div
+        className={`flex-1 lg:pl-64 flex flex-col min-w-0 ${
+          isChatTab ? 'h-[100dvh] overflow-hidden' : ''
+        }`}
+      >
         {/* Mobile Top Bar (iPhone 17 Dynamic Island Safe-Area aware) */}
-        <header className="lg:hidden sticky top-0 z-30 bg-[#09090b]/85 backdrop-blur-xl border-b border-zinc-800/70 safe-top-bar">
+        <header className="lg:hidden sticky top-0 z-30 shrink-0 bg-[#09090b]/85 backdrop-blur-xl border-b border-zinc-800/70 safe-top-bar">
           <div className="px-4 h-13 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
                 <Zap className="w-4 h-4 text-emerald-400" />
               </div>
               <div className="min-w-0">
-                <h1 className="text-sm font-bold text-zinc-50 truncate leading-tight">
-                  {activeItem.label}
+                <h1 className="text-sm font-bold text-zinc-50 truncate leading-tight flex items-center gap-1.5">
+                  <span className="truncate">{activeItem.label}</span>
+                  {user.is_admin && (
+                    <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-extrabold text-amber-300 uppercase shrink-0">
+                      Admin
+                    </span>
+                  )}
                 </h1>
                 <p className="text-[10px] text-zinc-400 flex items-center gap-1.5 truncate">
                   <span
-                    className={`inline-block w-1.5 h-1.5 rounded-full ${
-                      aiReady ? 'bg-emerald-400' : 'bg-amber-400'
+                    className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
+                      aiSummary.aiReady ? 'bg-emerald-400' : 'bg-amber-400'
                     }`}
                   />
-                  {profile?.name || 'Kalori Takip'}
-                  {profile?.target_calories ? ` • ${Math.round(profile.target_calories)} kcal` : ''}
+                  <span className="truncate">
+                    {isChatTab
+                      ? aiSummary.modelLabel
+                      : `${user.display_name}${
+                          hasQuotaLimit
+                            ? ` • ${aiUsed}/${aiLimit} AI`
+                            : profile?.target_calories
+                            ? ` • ${Math.round(profile.target_calories)} kcal`
+                            : ''
+                        }`}
+                  </span>
                 </p>
               </div>
             </div>
@@ -220,12 +365,18 @@ export const Layout: React.FC<LayoutProps> = ({
         </header>
 
         {/* Page Container */}
-        <main className="flex-1 w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-6 safe-pb-nav lg:pb-10">
+        <main
+          className={
+            isChatTab
+              ? 'flex-1 min-h-0 w-full max-w-6xl mx-auto px-2.5 sm:px-6 lg:px-8 pt-2 sm:pt-4 pb-[calc(4.4rem+env(safe-area-inset-bottom,0px))] lg:pb-4 flex flex-col overflow-hidden'
+              : 'flex-1 w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-6 safe-pb-nav lg:pb-10'
+          }
+        >
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (5 Main Tabs + "Daha Fazla" Drawer Trigger) */}
+      {/* Mobile Bottom Tab Bar (5 Main Tabs + "Daha" Drawer Trigger) */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0b0b0e]/92 backdrop-blur-2xl border-t border-zinc-800/80 safe-bottom">
         <div className="grid grid-cols-6 max-w-lg mx-auto px-1 pt-1.5">
           {MOBILE_PRIMARY_TABS.map((tabId) => {
@@ -279,10 +430,34 @@ export const Layout: React.FC<LayoutProps> = ({
             className="absolute inset-0 bg-black/70 backdrop-blur-sm"
             onClick={() => setMoreOpen(false)}
           />
-          <div className="relative bg-[#121216] border-t border-zinc-800 rounded-t-3xl p-5 safe-bottom shadow-2xl">
-            <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto mb-4" />
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-bold text-zinc-100">Tüm Ekranlar & Araçlar</h2>
+          <div className="relative bg-[#121216] border-t border-zinc-800 rounded-t-3xl p-5 safe-bottom max-h-[85dvh] overflow-y-auto shadow-2xl space-y-3">
+            <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto mb-1" />
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                    user.is_admin
+                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  }`}
+                >
+                  {user.is_admin ? <Crown className="w-4 h-4" /> : <UserIcon className="w-4 h-4" />}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="text-sm font-bold text-zinc-100 truncate">{user.display_name}</h2>
+                    {user.is_admin && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-extrabold text-amber-300 uppercase">
+                        Admin
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-zinc-400 truncate">
+                    @{user.username}
+                    {hasQuotaLimit ? ` • ${aiUsed}/${aiLimit} günlük AI` : ''}
+                  </p>
+                </div>
+              </div>
               <button
                 onClick={() => setMoreOpen(false)}
                 className="p-1.5 rounded-lg bg-zinc-800 text-zinc-300"
@@ -291,7 +466,7 @@ export const Layout: React.FC<LayoutProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 mb-3">
+            <div className="grid grid-cols-2 gap-2.5">
               {MOBILE_MORE_TABS.map((tabId) => {
                 const item = ALL_NAV_ITEMS.find((i) => i.id === tabId)!;
                 const Icon = item.icon;
@@ -325,18 +500,31 @@ export const Layout: React.FC<LayoutProps> = ({
             </div>
 
             {health && (
-              <div className="mt-2 p-3 rounded-xl bg-zinc-900/80 border border-zinc-800/80 flex items-center justify-between text-xs text-zinc-400">
-                <span className="flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-zinc-900/80 border border-zinc-800/80 flex items-center justify-between gap-2 text-xs text-zinc-400">
+                <span className="flex items-center gap-2 min-w-0 truncate">
                   <span
-                    className={`w-2 h-2 rounded-full ${aiReady ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      aiSummary.aiReady ? 'bg-emerald-400' : 'bg-amber-400'
+                    }`}
                   />
-                  AI: {health.ai_provider} ({health.ollama_model || 'hazır'})
+                  <span className="truncate">{aiSummary.modelLabel}</span>
                 </span>
-                <span className="text-emerald-400 font-medium">
+                <span className="text-emerald-400 font-medium shrink-0">
                   {health.db_ok ? 'DB Aktif' : 'DB Hatası'}
                 </span>
               </div>
             )}
+
+            <button
+              onClick={() => {
+                setMoreOpen(false);
+                onLogout();
+              }}
+              className="w-full py-2.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-bold flex items-center justify-center gap-2"
+            >
+              <LogOut className="w-4 h-4" />
+              Çıkış Yap
+            </button>
           </div>
         </div>
       )}

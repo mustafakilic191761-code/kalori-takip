@@ -1,7 +1,12 @@
 import type {
+  AdminOverviewResponse,
+  AdminSettingsResponse,
   AiMemoryItem,
   AiSettings,
   AiTestConnectionResponse,
+  AuthStatusResponse,
+  AuthTokenResponse,
+  AuthUser,
   ChatMessage,
   ChatSendRequest,
   ChatSendResponse,
@@ -35,6 +40,64 @@ import type {
   WorkoutSummary,
 } from '../types/api';
 
+export const TOKEN_STORAGE_KEY = 'kalori_takip_token';
+
+type UnauthorizedListener = () => void;
+let unauthorizedListener: UnauthorizedListener | null = null;
+
+export function setUnauthorizedListener(cb: UnauthorizedListener | null): void {
+  unauthorizedListener = cb;
+}
+
+export function getAuthToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string): void {
+  try {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {
+    // ignore storage quota/privacy mode errors
+  }
+}
+
+export function clearAuthToken(): void {
+  try {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const token = getAuthToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+const SKIP_401_LOGOUT_PATHS = [
+  '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/setup-admin',
+  '/api/auth/change-password',
+];
+
+function handlePotential401(path: string, status: number): void {
+  if (status !== 401) return;
+  if (SKIP_401_LOGOUT_PATHS.some((p) => path.startsWith(p))) return;
+  clearAuthToken();
+  if (unauthorizedListener) {
+    unauthorizedListener();
+  }
+}
+
 export class ApiError extends Error {
   status: number;
   detail: string;
@@ -46,20 +109,20 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = {
-    ...(init?.headers as Record<string, string> | undefined),
-  };
+  const headers = authHeaders(init?.headers as Record<string, string> | undefined);
   if (init?.body && !(init.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
 
   const res = await fetch(path, { ...init, headers });
   if (!res.ok) {
+    handlePotential401(path, res.status);
     let detail = `Sunucu hatası (${res.status})`;
     try {
       const data = await res.json();
       if (typeof data?.detail === 'string') detail = data.detail;
-      else if (Array.isArray(data?.detail)) detail = data.detail.map((d: { msg?: string }) => d.msg || '').join(', ');
+      else if (Array.isArray(data?.detail))
+        detail = data.detail.map((d: { msg?: string }) => d.msg || '').join(', ');
       else if (data?.message) detail = data.message;
     } catch {
       const text = await res.text().catch(() => '');
@@ -79,7 +142,21 @@ function unwrapArray<T>(data: unknown): T[] {
   if (Array.isArray(data)) return data as T[];
   if (data && typeof data === 'object') {
     const obj = data as Record<string, unknown>;
-    for (const key of ['items', 'foods', 'entries', 'workouts', 'exercises', 'coaches', 'sessions', 'messages', 'memories', 'templates', 'logs', 'data']) {
+    for (const key of [
+      'items',
+      'foods',
+      'entries',
+      'workouts',
+      'exercises',
+      'coaches',
+      'sessions',
+      'messages',
+      'memories',
+      'templates',
+      'logs',
+      'users',
+      'data',
+    ]) {
       if (Array.isArray(obj[key])) return obj[key] as T[];
     }
   }
@@ -98,18 +175,72 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
 }
 
 export const api = {
-  // 3.1 Health
+  // 3.1 Auth (Public + Authenticated)
+  getAuthStatus: () => request<AuthStatusResponse>('/api/auth/status'),
+  setupAdmin: (body: {
+    username: string;
+    display_name: string;
+    password: string;
+    invite_code: string;
+  }) =>
+    request<AuthTokenResponse>('/api/auth/setup-admin', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  login: (body: { username: string; password: string }) =>
+    request<AuthTokenResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  register: (body: {
+    username: string;
+    display_name: string;
+    password: string;
+    invite_code: string;
+  }) =>
+    request<AuthTokenResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getMe: () => request<AuthUser>('/api/auth/me'),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ ok: boolean; token?: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+
+  // 3.2 Admin Management
+  getAdminOverview: () => request<AdminOverviewResponse>('/api/admin/overview'),
+  updateAdminSettings: (body: { invite_code?: string; daily_ai_limit?: number }) =>
+    request<AdminSettingsResponse>('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteAdminUser: (userId: number) =>
+    request<{ ok: boolean }>(`/api/admin/users/${userId}`, { method: 'DELETE' }),
+  resetAdminUserPassword: (userId: number, new_password: string) =>
+    request<{ ok: boolean }>(`/api/admin/users/${userId}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ new_password }),
+    }),
+
+  // 3.3 Health
   getHealth: () => request<HealthResponse>('/api/health'),
 
-  // 3.2 Profile
+  // 3.4 Profile
   getProfile: () => request<Profile>('/api/profile'),
   updateProfile: (body: ProfileUpdateInput) =>
     request<Profile>('/api/profile', { method: 'PUT', body: JSON.stringify(body) }),
   calculateProfile: (body: ProfileUpdateInput) =>
     request<Profile>('/api/profile/calculate', { method: 'POST', body: JSON.stringify(body) }),
 
-  // 3.3 Foods
-  getFoods: async (params?: { q?: string; category?: string; market?: string; favorites_only?: boolean }) => {
+  // Foods
+  getFoods: async (params?: {
+    q?: string;
+    category?: string;
+    market?: string;
+    favorites_only?: boolean;
+  }) => {
     const data = await request<unknown>(
       `/api/foods${qs({
         q: params?.q,
@@ -128,13 +259,19 @@ export const api = {
   toggleFavoriteFood: (id: number) =>
     request<Food>(`/api/foods/${id}/favorite`, { method: 'POST' }),
 
-  // 3.4 Nutrition & Templates
+  // Nutrition & Templates
   getNutritionDay: (date: string) =>
     request<NutritionDayResponse>(`/api/nutrition/day${qs({ date })}`),
   createNutritionEntry: (body: NutritionEntryCreate) =>
-    request<NutritionEntry>('/api/nutrition/entries', { method: 'POST', body: JSON.stringify(body) }),
+    request<NutritionEntry>('/api/nutrition/entries', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   patchNutritionEntry: (id: number, body: NutritionEntryPatch) =>
-    request<NutritionEntry>(`/api/nutrition/entries/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+    request<NutritionEntry>(`/api/nutrition/entries/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   deleteNutritionEntry: (id: number) =>
     request<void>(`/api/nutrition/entries/${id}`, { method: 'DELETE' }),
   copyYesterday: (target_date: string, as_status: 'planned' | 'eaten' = 'planned') =>
@@ -149,28 +286,35 @@ export const api = {
   createTemplate: (body: { name: string; meal_type: MealType; items: MealTemplateItem[] }) =>
     request<MealTemplate>('/api/templates', { method: 'POST', body: JSON.stringify(body) }),
   deleteTemplate: (id: number) => request<void>(`/api/templates/${id}`, { method: 'DELETE' }),
-  applyTemplate: (id: number, body: { date: string; status: 'planned' | 'eaten'; meal_type?: MealType }) =>
+  applyTemplate: (
+    id: number,
+    body: { date: string; status: 'planned' | 'eaten'; meal_type?: MealType }
+  ) =>
     request<unknown>(`/api/templates/${id}/apply`, { method: 'POST', body: JSON.stringify(body) }),
 
-  // 3.5 What-If & Craving Rescue
+  // What-If & Craving Rescue
   simulateWhatIf: (body: WhatIfSimulateRequest) =>
-    request<WhatIfSimulateResponse>('/api/whatif/simulate', { method: 'POST', body: JSON.stringify(body) }),
+    request<WhatIfSimulateResponse>('/api/whatif/simulate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   applyWhatIf: (body: WhatIfApplyRequest) =>
     request<unknown>('/api/whatif/apply', { method: 'POST', body: JSON.stringify(body) }),
   getCravingRescue: (date: string) =>
     request<CravingRescueResponse>(`/api/whatif/craving-rescue${qs({ date })}`),
 
-  // 3.6 Weight
-  getWeightSummary: (days = 60) =>
-    request<WeightSummaryResponse>(`/api/weight${qs({ days })}`),
+  // Weight
+  getWeightSummary: (days = 60) => request<WeightSummaryResponse>(`/api/weight${qs({ days })}`),
   logWeight: (body: { date: string; weight_kg: number; notes?: string }) =>
     request<WeightLog>('/api/weight', { method: 'POST', body: JSON.stringify(body) }),
   deleteWeight: (id: number) => request<void>(`/api/weight/${id}`, { method: 'DELETE' }),
 
-  // 3.7 Workouts & Exercises
+  // Workouts & Exercises
   getExercises: async (params?: { q?: string; muscle_group?: string }) =>
     unwrapArray<Exercise>(
-      await request<unknown>(`/api/exercises${qs({ q: params?.q, muscle_group: params?.muscle_group })}`)
+      await request<unknown>(
+        `/api/exercises${qs({ q: params?.q, muscle_group: params?.muscle_group })}`
+      )
     ),
   createExercise: (body: { name: string; muscle_group: string; equipment: string }) =>
     request<Exercise>('/api/exercises', { method: 'POST', body: JSON.stringify(body) }),
@@ -187,7 +331,7 @@ export const api = {
   analyzeWorkout: (id: number) =>
     request<WorkoutAnalyzeResponse>(`/api/workouts/${id}/analyze`, { method: 'POST' }),
 
-  // 3.8 Turkish Coaches
+  // Turkish Coaches
   getCoaches: async (params?: { q?: string; school?: string; topic?: string }) =>
     unwrapArray<Coach>(
       await request<unknown>(
@@ -197,8 +341,9 @@ export const api = {
   compareCoaches: (topic: string) =>
     request<CoachCompareResponse>(`/api/coaches/compare${qs({ topic })}`),
 
-  // 3.9 AI Chat, Memory, Feedback, Settings, LoRA
-  getChatSessions: async () => unwrapArray<ChatSession>(await request<unknown>('/api/chat/sessions')),
+  // AI Chat, Memory, Feedback, Settings, LoRA
+  getChatSessions: async () =>
+    unwrapArray<ChatSession>(await request<unknown>('/api/chat/sessions')),
   createChatSession: (title?: string) =>
     request<ChatSession>('/api/chat/sessions', {
       method: 'POST',
@@ -234,10 +379,21 @@ export const api = {
       body: JSON.stringify(body || {}),
     }),
 
-  downloadLoraExport: async () => {
-    const res = await fetch('/api/ai/lora-export');
-    if (!res.ok) throw new ApiError(res.status, 'LoRA dışa aktarımı başarısız oldu.');
-    const blob = await res.blob();
+  downloadLoraExport: async (): Promise<{ empty: boolean; lines: number }> => {
+    const res = await fetch('/api/ai/lora-export', { headers: authHeaders() });
+    if (!res.ok) {
+      handlePotential401('/api/ai/lora-export', res.status);
+      throw new ApiError(res.status, 'LoRA dışa aktarımı başarısız oldu.');
+    }
+    const text = await res.text();
+    const lines = text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      return { empty: true, lines: 0 };
+    }
+    const blob = new Blob([text], { type: 'application/x-ndjson;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -245,13 +401,17 @@ export const api = {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return { empty: false, lines: lines.length };
   },
 
-  // 3.10 Backup & Restore
+  // Backup & Restore (User-scoped!)
   exportBackup: async () => {
-    const res = await fetch('/api/backup/export');
-    if (!res.ok) throw new ApiError(res.status, 'Yedek alınamadı.');
+    const res = await fetch('/api/backup/export', { headers: authHeaders() });
+    if (!res.ok) {
+      handlePotential401('/api/backup/export', res.status);
+      throw new ApiError(res.status, 'Yedek alınamadı.');
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -261,7 +421,7 @@ export const api = {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   },
   importBackup: (payload: unknown) =>
     request<{ ok?: boolean; message?: string }>('/api/backup/import', {

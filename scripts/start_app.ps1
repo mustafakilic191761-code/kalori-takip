@@ -80,6 +80,12 @@ function Get-LanIPv4Addresses {
 }
 
 function Ensure-OllamaRunning {
+    $provider = if ($env:AI_PROVIDER) { $env:AI_PROVIDER.Trim().ToLowerInvariant() } else { '' }
+    if ($provider -in @('gemini', 'openai_compat')) {
+        Write-Host "[BİLGİ] AI sağlayıcısı '$provider' olarak ayarlı; yerel Ollama başlatması atlandı." -ForegroundColor Cyan
+        return
+    }
+
     if (-not (Test-Path $OllamaModelsDir)) {
         try { New-Item -ItemType Directory -Force -Path $OllamaModelsDir | Out-Null } catch {}
     }
@@ -123,7 +129,53 @@ function Ensure-OllamaRunning {
     }
 }
 
+function Import-DotEnvFile {
+    param([string]$EnvPath)
+    if (-not (Test-Path $EnvPath)) {
+        return
+    }
+    $loadedCount = 0
+    try {
+        $lines = Get-Content -Path $EnvPath -Encoding UTF8 -ErrorAction Stop
+        foreach ($rawLine in $lines) {
+            if ($null -eq $rawLine) { continue }
+            $line = $rawLine.TrimStart([char]0xFEFF).Trim()
+            if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) {
+                continue
+            }
+            if ($line -cmatch '^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
+                $key = $Matches[1]
+                $val = $Matches[2].Trim()
+                if ($val.Length -ge 2 -and (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'")))) {
+                    $quote = $val[0]
+                    $val = $val.Substring(1, $val.Length - 2)
+                    if ($quote -eq '"') {
+                        $val = $val.Replace('\"', '"')
+                    }
+                } else {
+                    $val = ($val -replace '\s+#.*$', '').Trim()
+                }
+                if ($val.Length -eq 0) {
+                    continue
+                }
+                [Environment]::SetEnvironmentVariable($key, $val, 'Process')
+                $loadedCount++
+            }
+        }
+        if ($loadedCount -gt 0) {
+            Write-Host "[OK] .env dosyası yüklendi ($loadedCount ortam değişkeni)." -ForegroundColor Green
+        }
+    } catch {
+        Write-Host "[UYARI] .env dosyası okunamadı: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
 Write-Banner
+
+Import-DotEnvFile -EnvPath (Join-Path $ProjectRoot '.env')
+if (-not [string]::IsNullOrWhiteSpace($env:OLLAMA_MODELS)) {
+    $OllamaModelsDir = $env:OLLAMA_MODELS
+}
 
 if (-not (Test-Path $DataDir)) {
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -150,6 +202,7 @@ if ($Restart) {
 # 8080 port kontrolü
 $existing = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($existing) {
+    Ensure-OllamaRunning
     $lanIps = @(Get-LanIPv4Addresses)
     if (Test-HttpOk "http://127.0.0.1:$Port/api/health" 2) {
         Write-Host "[BİLGİ] Kalori Takip zaten $Port portunda çalışıyor (PID: $($existing.OwningProcess))." -ForegroundColor Green
@@ -160,10 +213,15 @@ if ($existing) {
         if (-not $NoBrowser) {
             Start-Process "http://localhost:$Port"
         }
+        if (-not $NoBrowser -and -not $Background) {
+            Write-Host ''
+            Write-Host 'Uygulama zaten açık. Kapatmak için scripts\stop_app.ps1 kullanabilirsiniz.' -ForegroundColor DarkGray
+            Read-Host 'Bu pencereyi kapatmak için Enter tuşuna basın' | Out-Null
+        }
         exit 0
     } else {
         Write-Host "[HATA] Port $Port başka bir uygulama tarafından kullanılıyor (PID: $($existing.OwningProcess))." -ForegroundColor Red
-        Write-Host 'Kapatmak için scripts\stop_app.ps1 çalıştırabilirsiniz.' -ForegroundColor Yellow
+        Write-Host 'Kapatmak için scripts\stop_app.ps1 (veya yabancı süreçse -Force) kontrol edin.' -ForegroundColor Yellow
         exit 1
     }
 }
@@ -189,8 +247,8 @@ Write-Host 'iPhone 17 Kurulum (Ana Ekrana Ekle):' -ForegroundColor Cyan
 Write-Host '  1. PC ve iPhone 17 aynı Wi-Fi ağında olsun.'
 Write-Host "  2. iPhone Safari'de şu adresi aç: http://${primaryLanIp}:$Port"
 Write-Host '  3. Alttaki Paylaş (kare+ok) ikonuna dokun -> "Ana Ekrana Ekle" -> "Ekle".'
-Write-Host '  * iPhone bağlanamıyorsa docs\KURULUM_VE_IPHONE.md içindeki' -ForegroundColor DarkGray
-Write-Host '    tek satırlık Windows Güvenlik Duvarı iznini uygulayın.' -ForegroundColor DarkGray
+Write-Host '  * iPhone bağlanamıyorsa scripts\iphone_izin_ver.bat dosyasına çift tıklayın' -ForegroundColor DarkGray
+Write-Host '    (detaylar: docs\KURULUM_VE_IPHONE.md).' -ForegroundColor DarkGray
 Write-Host ''
 
 # Güvenlik duvarı kuralı hızlı hatırlatma (yönetici yetkisi gerekmez)
@@ -198,7 +256,7 @@ try {
     $fwRule = Get-NetFirewallPortFilter -Protocol TCP -ErrorAction SilentlyContinue |
         Where-Object { $_.LocalPort -eq "$Port" } | Select-Object -First 1
     if (-not $fwRule) {
-        Write-Host "[İPUCU] TCP $Port için güvenlik duvarı kuralı henüz görünmüyor (iPhone erişimi için gerekebilir)." -ForegroundColor Yellow
+        Write-Host "[İPUCU] TCP $Port için güvenlik duvarı kuralı henüz görünmüyor. iPhone erişimi için scripts\iphone_izin_ver.bat dosyasını çift tıklayabilirsiniz." -ForegroundColor Yellow
     }
 } catch {}
 

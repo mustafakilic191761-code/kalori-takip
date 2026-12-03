@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint with CORS, all /api/* routers, and SPA static serving."""
+"""FastAPI application entrypoint with CORS, v2 Multi-User Auth/Admin routers, and SPA serving."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,6 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from app.config import FRONTEND_DIST_DIR
 from app.db import init_db
 from app.routers import (
+    admin,
+    auth,
     backup,
     chat_ai,
     coaches,
@@ -35,22 +37,24 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Kalori Takip API",
-    version="1.0.0",
-    description="Kişisel kalori/makro planlama, What-If dinamik dengeleme, ağırlık/antrenman ve yerel AI Koç API'si.",
+    version="2.0.0",
+    description="Çoklu kullanıcılı kalori/makro planlama, What-If dinamik dengeleme, ağırlık/antrenman ve AI Koç API'si.",
     lifespan=lifespan,
 )
 
-# Open CORS for Vite dev server (5173) and iPhone 17 LAN access
+# Open CORS for Vite dev server (5173), LAN PWA, and cloud deployments
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # Register all API routers
 app.include_router(health.router)
+app.include_router(auth.router)
+app.include_router(admin.router)
 app.include_router(profile.router)
 app.include_router(foods.router)
 app.include_router(nutrition.router)
@@ -68,6 +72,16 @@ def _mount_spa(application: FastAPI, dist_dir: Path) -> None:
     if assets_dir.is_dir():
         application.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+    @application.get("/favicon.ico", include_in_schema=False)
+    def serve_favicon():
+        icon_ico = dist_dir / "favicon.ico"
+        if icon_ico.is_file():
+            return FileResponse(str(icon_ico), media_type="image/x-icon")
+        icon_svg = dist_dir / "icon.svg"
+        if icon_svg.is_file():
+            return FileResponse(str(icon_svg), media_type="image/svg+xml")
+        return Response(status_code=204)
+
     @application.get("/{full_path:path}", include_in_schema=False)
     def serve_spa(full_path: str):
         if full_path.startswith("api/") or full_path == "api":
@@ -81,7 +95,6 @@ def _mount_spa(application: FastAPI, dist_dir: Path) -> None:
                 "note": "frontend/dist henüz derlenmedi.",
             }
 
-        # Serve static root files like manifest.json, icon-192.png, icon-512.png, icon.svg, favicon.ico
         if full_path:
             candidate = (dist_dir / full_path).resolve()
             try:

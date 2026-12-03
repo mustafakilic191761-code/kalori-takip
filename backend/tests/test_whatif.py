@@ -126,6 +126,17 @@ def test_whatif_lahmacun_dynamic_rebalance_and_apply(client: TestClient) -> None
 
 def test_craving_rescue_and_calorie_banking(client: TestClient) -> None:
     test_date = "2026-05-16"
+    # Explicitly set target 2100 kcal / 175g protein so 1920 eaten leaves exactly 180 kcal remaining
+    client.put(
+        "/api/profile",
+        json={
+            "manual_macros": True,
+            "target_calories": 2100,
+            "target_protein_g": 175,
+            "target_carbs_g": 210,
+            "target_fat_g": 60,
+        },
+    )
     # Consume 1920 kcal and 165g protein out of 2100 kcal / 175g target -> 180 kcal remaining!
     client.post(
         "/api/nutrition/entries",

@@ -1,29 +1,48 @@
-"""Daily nutrition plan, entries CRUD, copy-yesterday, daily metrics, and meal templates."""
+"""Per-user daily nutrition plan, entries CRUD, copy-yesterday, daily metrics, and meal templates."""
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
 from fastapi import HTTPException
 
-from app.services.nutrition_calc import compute_food_macros
+from app.services.nutrition_calc import compute_deficit_warning, compute_food_macros
 from app.utils import now_iso, r1, today_iso
 
 
-def get_profile_dict(conn: sqlite3.Connection) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM profile WHERE id = 1").fetchone()
+def get_profile_dict(conn: Any, user_id: int) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=500, detail="Profil kaydı bulunamadı.")
+        user_row = conn.execute("SELECT display_name FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user_row is None:
+            raise HTTPException(status_code=404, detail="Kullanıcı profili bulunamadı.")
+        from app.services.auth_service import _create_default_profile_and_prefs
+
+        _create_default_profile_and_prefs(conn, user_id, user_row["display_name"])
+        row = conn.execute("SELECT * FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
     d = dict(row)
+    d["id"] = int(d["user_id"])
     d["manual_macros"] = bool(d["manual_macros"])
     d["onboarding_completed"] = bool(d["onboarding_completed"])
+    d["deficit_warning"] = compute_deficit_warning(
+        weight_kg=float(d["current_weight_kg"]),
+        weekly_loss=float(d["weekly_loss_target_kg"]),
+        bmr=int(d["bmr"]),
+        tdee=int(d["tdee"]),
+        target_calories=int(d["target_calories"]),
+    )
     return d
 
 
-def get_food_by_id(conn: sqlite3.Connection, food_id: int) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM foods WHERE id = ?", (food_id,)).fetchone()
+def get_food_by_id(conn: Any, food_id: int, user_id: int | None = None) -> dict[str, Any]:
+    if user_id is not None:
+        row = conn.execute(
+            "SELECT * FROM foods WHERE id = ? AND (user_id IS NULL OR user_id = ?)",
+            (food_id, user_id),
+        ).fetchone()
+    else:
+        row = conn.execute("SELECT * FROM foods WHERE id = ?", (food_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Besin bulunamadı (id={food_id}).")
     return dict(row)
@@ -52,8 +71,11 @@ def _sum_entries(entries: list[dict[str, Any]]) -> dict[str, float]:
     return {k: r1(v) for k, v in tot.items()}
 
 
-def get_day_metrics(conn: sqlite3.Connection, target_date: str) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM daily_metrics WHERE date = ?", (target_date,)).fetchone()
+def get_day_metrics(conn: Any, user_id: int, target_date: str) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT * FROM daily_metrics WHERE user_id = ? AND date = ?",
+        (user_id, target_date),
+    ).fetchone()
     if row is None:
         return {
             "date": target_date,
@@ -77,13 +99,13 @@ def get_day_metrics(conn: sqlite3.Connection, target_date: str) -> dict[str, Any
     }
 
 
-def get_day_summary(conn: sqlite3.Connection, target_date: str | None = None) -> dict[str, Any]:
+def get_day_summary(conn: Any, user_id: int, target_date: str | None = None) -> dict[str, Any]:
     d = target_date or today_iso()
-    profile = get_profile_dict(conn)
+    profile = get_profile_dict(conn, user_id)
     rows = conn.execute(
         """
         SELECT * FROM nutrition_entries
-        WHERE date = ?
+        WHERE user_id = ? AND date = ?
         ORDER BY
             CASE meal_type
                 WHEN 'kahvalti' THEN 1
@@ -96,7 +118,7 @@ def get_day_summary(conn: sqlite3.Connection, target_date: str | None = None) ->
             END,
             id ASC
         """,
-        (d,),
+        (user_id, d),
     ).fetchall()
 
     entries = [
@@ -146,7 +168,14 @@ def get_day_summary(conn: sqlite3.Connection, target_date: str | None = None) ->
         "fat_g": r1(targets["fat_g"] - totals_eaten["fat_g"]),
     }
 
-    metrics = get_day_metrics(conn, d)
+    remaining_all = {
+        "calories": r1(targets["calories"] - totals_all["calories"]),
+        "protein_g": r1(targets["protein_g"] - totals_all["protein_g"]),
+        "carbs_g": r1(targets["carbs_g"] - totals_all["carbs_g"]),
+        "fat_g": r1(targets["fat_g"] - totals_all["fat_g"]),
+    }
+
+    metrics = get_day_metrics(conn, user_id, d)
 
     return {
         "date": d,
@@ -155,19 +184,20 @@ def get_day_summary(conn: sqlite3.Connection, target_date: str | None = None) ->
         "totals_planned": totals_planned,
         "totals_all": totals_all,
         "remaining": remaining,
+        "remaining_all": remaining_all,
         "entries": entries,
         "metrics": metrics,
     }
 
 
-def create_nutrition_entry(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+def create_nutrition_entry(conn: Any, user_id: int, payload: dict[str, Any]) -> dict[str, Any]:
     food_id = payload.get("food_id")
     unit_count = payload.get("unit_count")
     grams = payload.get("grams")
     state = payload.get("state")
 
     if food_id is not None:
-        food = get_food_by_id(conn, int(food_id))
+        food = get_food_by_id(conn, int(food_id), user_id=user_id)
         food_name = food["name"]
         active_state = state or food["default_state"] or "raw"
         if grams is None:
@@ -186,23 +216,28 @@ def create_nutrition_entry(conn: sqlite3.Connection, payload: dict[str, Any]) ->
         food_name = (payload.get("custom_name") or "Özel Öğün").strip()
         active_state = state or "cooked"
         grams = float(grams or 100.0)
-        cal = r1(payload.get("calories", 0.0))
-        pro = r1(payload.get("protein_g", 0.0))
-        carb = r1(payload.get("carbs_g", 0.0))
-        fat = r1(payload.get("fat_g", 0.0))
-        fiber = r1(payload.get("fiber_g", 0.0))
-        sodium = r1(payload.get("sodium_mg", 0.0))
+        pro = r1(payload.get("protein_g") or 0.0)
+        carb = r1(payload.get("carbs_g") or 0.0)
+        fat = r1(payload.get("fat_g") or 0.0)
+        raw_cal = payload.get("calories")
+        if (raw_cal is None or float(raw_cal) <= 0) and (pro > 0 or carb > 0 or fat > 0):
+            cal = r1(pro * 4.0 + carb * 4.0 + fat * 9.0)
+        else:
+            cal = r1(raw_cal or 0.0)
+        fiber = r1(payload.get("fiber_g") or 0.0)
+        sodium = r1(payload.get("sodium_mg") or 0.0)
 
     now = now_iso()
     cur = conn.execute(
         """
         INSERT INTO nutrition_entries (
-            date, meal_type, status, food_id, food_name, grams, state, unit_count,
+            user_id, date, meal_type, status, food_id, food_name, grams, state, unit_count,
             calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg,
             logged_at, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
+            user_id,
             payload["date"],
             payload.get("meal_type", "ogle"),
             payload.get("status", "eaten"),
@@ -222,52 +257,69 @@ def create_nutrition_entry(conn: sqlite3.Connection, payload: dict[str, Any]) ->
             now,
         ),
     )
-    row = conn.execute("SELECT * FROM nutrition_entries WHERE id = ?", (cur.lastrowid,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM nutrition_entries WHERE id = ? AND user_id = ?", (cur.lastrowid, user_id)
+    ).fetchone()
     return dict(row)
 
 
 def patch_nutrition_entry(
-    conn: sqlite3.Connection, entry_id: int, patch: dict[str, Any]
+    conn: Any, user_id: int, entry_id: int, patch: dict[str, Any]
 ) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM nutrition_entries WHERE id = ?", (entry_id,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM nutrition_entries WHERE id = ? AND user_id = ?",
+        (entry_id, user_id),
+    ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Öğün kaydı bulunamadı (id={entry_id}).")
 
     current = dict(row)
     new_status = patch["status"] if patch.get("status") is not None else current["status"]
-    new_grams = float(patch["grams"]) if patch.get("grams") is not None else float(current["grams"])
     new_state = patch["state"] if patch.get("state") is not None else current["state"]
-    new_unit_count = (
-        patch["unit_count"] if "unit_count" in patch and patch["unit_count"] is not None else current["unit_count"]
-    )
     new_meal_type = patch["meal_type"] if patch.get("meal_type") is not None else current["meal_type"]
-    new_logged_at = patch["logged_at"] if "logged_at" in patch and patch["logged_at"] is not None else current["logged_at"]
-    new_notes = patch["notes"] if patch.get("notes") is not None else current["notes"]
+    new_logged_at = patch["logged_at"] if "logged_at" in patch else current["logged_at"]
+    new_notes = (patch["notes"] or "") if "notes" in patch else (current["notes"] or "")
 
-    # Recalculate macros if grams or state changed
-    if new_grams != float(current["grams"]) or new_state != current["state"]:
-        if current["food_id"] is not None:
-            food_row = conn.execute(
-                "SELECT * FROM foods WHERE id = ?", (current["food_id"],)
-            ).fetchone()
-            if food_row is not None:
-                macros = compute_food_macros(dict(food_row), new_grams, new_state)
-                cal = macros["calories"]
-                pro = macros["protein_g"]
-                carb = macros["carbs_g"]
-                fat = macros["fat_g"]
-                fiber = macros["fiber_g"]
-                sodium = macros["sodium_mg"]
-            else:
-                scale = new_grams / max(float(current["grams"]), 1.0)
-                cal = r1(current["calories"] * scale)
-                pro = r1(current["protein_g"] * scale)
-                carb = r1(current["carbs_g"] * scale)
-                fat = r1(current["fat_g"] * scale)
-                fiber = r1(current["fiber_g"] * scale)
-                sodium = r1(current["sodium_mg"] * scale)
+    food_row = (
+        conn.execute(
+            "SELECT * FROM foods WHERE id = ? AND (user_id IS NULL OR user_id = ?)",
+            (current["food_id"], user_id),
+        ).fetchone()
+        if current["food_id"] is not None
+        else None
+    )
+
+    if "grams" in patch and patch["grams"] is not None:
+        new_grams = float(patch["grams"])
+        if "unit_count" in patch:
+            new_unit_count = patch["unit_count"]
+        elif food_row is not None and current["unit_count"] is not None and float(food_row["unit_grams"] or 0) > 0:
+            new_unit_count = round(new_grams / float(food_row["unit_grams"]), 2)
         else:
-            scale = new_grams / max(float(current["grams"]), 1.0)
+            new_unit_count = current["unit_count"]
+    elif "unit_count" in patch and patch["unit_count"] is not None:
+        new_unit_count = float(patch["unit_count"])
+        if food_row is not None and float(food_row["unit_grams"] or 0) > 0:
+            new_grams = new_unit_count * float(food_row["unit_grams"])
+        elif current["unit_count"] and float(current["unit_count"]) > 0:
+            new_grams = float(current["grams"]) * (new_unit_count / float(current["unit_count"]))
+        else:
+            new_grams = float(current["grams"])
+    else:
+        new_grams = float(current["grams"])
+        new_unit_count = patch["unit_count"] if "unit_count" in patch else current["unit_count"]
+
+    if new_grams != float(current["grams"]) or new_state != current["state"]:
+        if food_row is not None:
+            macros = compute_food_macros(dict(food_row), new_grams, new_state)
+            cal = macros["calories"]
+            pro = macros["protein_g"]
+            carb = macros["carbs_g"]
+            fat = macros["fat_g"]
+            fiber = macros["fiber_g"]
+            sodium = macros["sodium_mg"]
+        else:
+            scale = new_grams / max(float(current["grams"]), 0.1)
             cal = r1(current["calories"] * scale)
             pro = r1(current["protein_g"] * scale)
             carb = r1(current["carbs_g"] * scale)
@@ -288,7 +340,7 @@ def patch_nutrition_entry(
         SET status = ?, grams = ?, state = ?, unit_count = ?, meal_type = ?,
             calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, sodium_mg = ?,
             logged_at = ?, notes = ?
-        WHERE id = ?
+        WHERE id = ? AND user_id = ?
         """,
         (
             new_status,
@@ -305,19 +357,23 @@ def patch_nutrition_entry(
             new_logged_at,
             new_notes,
             entry_id,
+            user_id,
         ),
     )
-    updated = conn.execute("SELECT * FROM nutrition_entries WHERE id = ?", (entry_id,)).fetchone()
+    updated = conn.execute(
+        "SELECT * FROM nutrition_entries WHERE id = ? AND user_id = ?", (entry_id, user_id)
+    ).fetchone()
     return dict(updated)
 
 
 def copy_yesterday_entries(
-    conn: sqlite3.Connection, target_date: str, as_status: str = "planned"
+    conn: Any, user_id: int, target_date: str, as_status: str = "planned"
 ) -> dict[str, Any]:
     dt = date.fromisoformat(target_date)
     yesterday = (dt - timedelta(days=1)).isoformat()
     rows = conn.execute(
-        "SELECT * FROM nutrition_entries WHERE date = ? ORDER BY id ASC", (yesterday,)
+        "SELECT * FROM nutrition_entries WHERE user_id = ? AND date = ? ORDER BY id ASC",
+        (user_id, yesterday),
     ).fetchall()
     now = now_iso()
     copied = 0
@@ -325,12 +381,13 @@ def copy_yesterday_entries(
         conn.execute(
             """
             INSERT INTO nutrition_entries (
-                date, meal_type, status, food_id, food_name, grams, state, unit_count,
+                user_id, date, meal_type, status, food_id, food_name, grams, state, unit_count,
                 calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg,
                 logged_at, notes, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                user_id,
                 target_date,
                 r["meal_type"],
                 as_status,
@@ -354,26 +411,26 @@ def copy_yesterday_entries(
     return {"source_date": yesterday, "target_date": target_date, "copied_count": copied}
 
 
-def upsert_daily_metrics(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+def upsert_daily_metrics(conn: Any, user_id: int, payload: dict[str, Any]) -> dict[str, Any]:
     d = payload["date"]
-    existing = get_day_metrics(conn, d)
+    existing = get_day_metrics(conn, user_id, d)
     merged = {
         "water_ml": payload["water_ml"] if payload.get("water_ml") is not None else existing["water_ml"],
         "steps": payload["steps"] if payload.get("steps") is not None else existing["steps"],
-        "sleep_hours": payload["sleep_hours"] if payload.get("sleep_hours") is not None else existing["sleep_hours"],
-        "sleep_quality": payload["sleep_quality"] if payload.get("sleep_quality") is not None else existing["sleep_quality"],
+        "sleep_hours": payload["sleep_hours"] if "sleep_hours" in payload else existing["sleep_hours"],
+        "sleep_quality": payload["sleep_quality"] if "sleep_quality" in payload else existing["sleep_quality"],
         "salt_level": payload["salt_level"] if payload.get("salt_level") is not None else existing["salt_level"],
-        "stress_level": payload["stress_level"] if payload.get("stress_level") is not None else existing["stress_level"],
-        "notes": payload["notes"] if payload.get("notes") is not None else existing["notes"],
+        "stress_level": payload["stress_level"] if "stress_level" in payload else existing["stress_level"],
+        "notes": (payload["notes"] or "") if "notes" in payload else existing["notes"],
     }
     now = now_iso()
     conn.execute(
         """
         INSERT INTO daily_metrics (
-            date, water_ml, steps, sleep_hours, sleep_quality,
+            user_id, date, water_ml, steps, sleep_hours, sleep_quality,
             salt_level, stress_level, notes, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(date) DO UPDATE SET
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, date) DO UPDATE SET
             water_ml = excluded.water_ml,
             steps = excluded.steps,
             sleep_hours = excluded.sleep_hours,
@@ -384,6 +441,7 @@ def upsert_daily_metrics(conn: sqlite3.Connection, payload: dict[str, Any]) -> d
             updated_at = excluded.updated_at
         """,
         (
+            user_id,
             d,
             merged["water_ml"],
             merged["steps"],
@@ -395,11 +453,13 @@ def upsert_daily_metrics(conn: sqlite3.Connection, payload: dict[str, Any]) -> d
             now,
         ),
     )
-    return get_day_metrics(conn, d)
+    return get_day_metrics(conn, user_id, d)
 
 
-def list_templates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    tpl_rows = conn.execute("SELECT * FROM meal_templates ORDER BY id DESC").fetchall()
+def list_templates(conn: Any, user_id: int) -> list[dict[str, Any]]:
+    tpl_rows = conn.execute(
+        "SELECT * FROM meal_templates WHERE user_id = ? ORDER BY id DESC", (user_id,)
+    ).fetchall()
     result: list[dict[str, Any]] = []
     for tpl in tpl_rows:
         item_rows = conn.execute(
@@ -445,15 +505,14 @@ def list_templates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return result
 
 
-def create_template(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
-    # Validate all food IDs exist first
+def create_template(conn: Any, user_id: int, payload: dict[str, Any]) -> dict[str, Any]:
     for item in payload["items"]:
-        get_food_by_id(conn, int(item["food_id"]))
+        get_food_by_id(conn, int(item["food_id"]), user_id=user_id)
 
     now = now_iso()
     cur = conn.execute(
-        "INSERT INTO meal_templates (name, meal_type, created_at) VALUES (?, ?, ?)",
-        (payload["name"].strip(), payload.get("meal_type", "ogle"), now),
+        "INSERT INTO meal_templates (user_id, name, meal_type, created_at) VALUES (?, ?, ?, ?)",
+        (user_id, payload["name"].strip(), payload.get("meal_type", "ogle"), now),
     )
     tpl_id = cur.lastrowid
     for item in payload["items"]:
@@ -461,21 +520,24 @@ def create_template(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[s
             "INSERT INTO meal_template_items (template_id, food_id, grams, state) VALUES (?, ?, ?, ?)",
             (tpl_id, int(item["food_id"]), float(item["grams"]), item.get("state", "raw")),
         )
-    templates = list_templates(conn)
-    for t in templates:
+    for t in list_templates(conn, user_id):
         if t["id"] == tpl_id:
             return t
     raise HTTPException(status_code=500, detail="Şablon oluşturulamadı.")
 
 
 def apply_template(
-    conn: sqlite3.Connection,
+    conn: Any,
+    user_id: int,
     template_id: int,
     target_date: str,
     status: str = "planned",
     meal_type_override: str | None = None,
 ) -> dict[str, Any]:
-    tpl = conn.execute("SELECT * FROM meal_templates WHERE id = ?", (template_id,)).fetchone()
+    tpl = conn.execute(
+        "SELECT * FROM meal_templates WHERE id = ? AND user_id = ?",
+        (template_id, user_id),
+    ).fetchone()
     if tpl is None:
         raise HTTPException(status_code=404, detail=f"Şablon bulunamadı (id={template_id}).")
 
@@ -488,6 +550,7 @@ def apply_template(
     for item in items:
         entry = create_nutrition_entry(
             conn,
+            user_id,
             {
                 "date": target_date,
                 "meal_type": meal_type,

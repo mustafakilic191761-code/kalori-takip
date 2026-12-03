@@ -7,7 +7,9 @@ interface MarkdownTextProps {
 
 function renderInline(line: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+  // Matches: **bold**, `code`, [label](https://...), and *italic* (ONLY when non-space inside asterisks so "3 * 10 * 80kg" is untouched!)
+  const regex =
+    /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -32,6 +34,23 @@ function renderInline(line: string): React.ReactNode[] {
           {token.slice(1, -1)}
         </code>
       );
+    } else if (token.startsWith('[')) {
+      const lm = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(token);
+      if (lm) {
+        parts.push(
+          <a
+            key={key++}
+            href={lm[2]}
+            target="_blank"
+            rel="noreferrer"
+            className="text-cyan-300 underline decoration-cyan-400/50 underline-offset-2 hover:text-cyan-200"
+          >
+            {lm[1]}
+          </a>
+        );
+      } else {
+        parts.push(token);
+      }
     } else if (token.startsWith('*') && token.endsWith('*')) {
       parts.push(
         <em key={key++} className="italic text-zinc-200">
@@ -48,6 +67,24 @@ function renderInline(line: string): React.ReactNode[] {
   return parts;
 }
 
+function isTableRow(line: string): boolean {
+  const t = line.trim();
+  return t.startsWith('|') && t.endsWith('|') && t.split('|').length >= 4;
+}
+
+function isTableSeparator(line: string): boolean {
+  const t = line.trim();
+  return /^\|(?:\s*:?-{2,}:?\s*\|)+$/.test(t);
+}
+
+function parseTableCells(line: string): string[] {
+  return line
+    .trim()
+    .slice(1, -1)
+    .split('|')
+    .map((c) => c.trim());
+}
+
 export const MarkdownText: React.FC<MarkdownTextProps> = ({ text, className = '' }) => {
   if (!text) return null;
   const lines = text.replace(/\r\n/g, '\n').split('\n');
@@ -60,13 +97,19 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({ text, className = ''
     if (listItems.length === 0) return;
     if (listType === 'ol') {
       blocks.push(
-        <ol key={blockKey++} className="my-2 ml-4 list-decimal space-y-1 text-sm leading-relaxed text-zinc-200">
+        <ol
+          key={blockKey++}
+          className="my-2 ml-4 list-decimal space-y-1 text-sm leading-relaxed text-zinc-200"
+        >
           {listItems}
         </ol>
       );
     } else {
       blocks.push(
-        <ul key={blockKey++} className="my-2 ml-4 list-disc space-y-1 text-sm leading-relaxed text-zinc-200 marker:text-emerald-400">
+        <ul
+          key={blockKey++}
+          className="my-2 ml-4 list-disc space-y-1 text-sm leading-relaxed text-zinc-200 marker:text-emerald-400"
+        >
           {listItems}
         </ul>
       );
@@ -81,6 +124,63 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({ text, className = ''
 
     if (!trimmed) {
       flushList();
+      continue;
+    }
+
+    // Horizontal rule --- or ***
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushList();
+      blocks.push(<hr key={blockKey++} className="my-3 border-zinc-800/90" />);
+      continue;
+    }
+
+    // Markdown table
+    if (isTableRow(trimmed) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      flushList();
+      const headers = parseTableCells(trimmed);
+      const rows: string[][] = [];
+      i += 2; // skip header & separator
+      while (i < lines.length && isTableRow(lines[i])) {
+        rows.push(parseTableCells(lines[i]));
+        i++;
+      }
+      i--; // outer loop increments
+      blocks.push(
+        <div key={blockKey++} className="my-2.5 overflow-x-auto rounded-xl border border-zinc-800">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-zinc-950/90 text-zinc-300">
+              <tr>
+                {headers.map((h, hi) => (
+                  <th key={hi} className="px-2.5 py-2 font-bold border-b border-zinc-800">
+                    {renderInline(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800/70 text-zinc-200">
+              {rows.map((r, ri) => (
+                <tr key={ri}>
+                  {r.map((cell, ci) => (
+                    <td key={ci} className="px-2.5 py-1.5">
+                      {renderInline(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    if (trimmed.startsWith('#### ')) {
+      flushList();
+      blocks.push(
+        <h5 key={blockKey++} className="mt-2.5 mb-1 text-xs font-bold uppercase tracking-wide text-cyan-300">
+          {renderInline(trimmed.slice(5))}
+        </h5>
+      );
       continue;
     }
 

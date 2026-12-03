@@ -11,6 +11,8 @@ def test_health_and_spa(client: TestClient) -> None:
     data = res.json()
     assert data["status"] == "ok"
     assert data["db_ok"] is True
+    assert data["db_engine"] == "sqlite"
+    assert data["cloud_mode"] is False
     assert data["ai_provider"] == "ollama"
     assert isinstance(data["local_network_urls"], list)
     assert len(data["local_network_urls"]) >= 1

@@ -17,10 +17,18 @@ def test_foods_catalog_count_and_turkish_search(client: TestClient) -> None:
     chicken_res = client.get("/api/foods", params={"q": "tavuk gogsu"}).json()
     assert any("Tavuk Göğsü" in f["name"] for f in chicken_res)
 
-    # Market filter (BİM)
+    # Market filter (BİM & Online Turkish sports brands)
     bim_foods = client.get("/api/foods", params={"market": "bim"}).json()
     assert len(bim_foods) >= 20
     assert all("bim" in f["market_tag"].lower() or "bİm" in f["market_tag"].lower() or f["market_tag"] == "BİM" for f in bim_foods)
+
+    online_foods = client.get("/api/foods", params={"market": "Online"}).json()
+    assert len(online_foods) >= 11
+    brands_found = {f["brand"] for f in online_foods}
+    for req_brand in ("Grizzone", "Proteinocean", "HIQ", "BigJoy", "Hardline"):
+        assert req_brand in brands_found, f"Eksik sporcu markası: {req_brand}"
+    cor = client.get("/api/foods", params={"q": "grizzone cream of rice"}).json()
+    assert len(cor) >= 1 and cor[0]["unit_grams"] == 50.0 and cor[0]["calories_per_100g"] == 352.0
 
     # Custom food CRUD + favorite toggle
     created = client.post(

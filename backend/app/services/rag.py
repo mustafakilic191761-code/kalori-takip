@@ -1,162 +1,421 @@
-"""SQLite FTS5 + Turkish-normalized RAG search over knowledge_docs and Turkish coaches."""
+"""DB-agnostic pure-Python Turkish-stemmed BM25 RAG over knowledge_docs and Turkish coaches."""
 
 from __future__ import annotations
 
+import math
 import re
-import sqlite3
+from collections import Counter
 from typing import Any
 
 from app.utils import normalize_tr, tokenize_tr
 
+# Raw Turkish demonstrative "şu" stripped BEFORE normalize_tr so "su" (water!) is preserved!
+_RAW_SU_DEMONSTRATIVE_RE = re.compile(r"\b[Şş]u(?:nu|na|nda|ndan|nlar|nlari)?\b")
+
+# Note: "su" (water) is intentionally NOT a stopword!
 _STOPWORDS = {
-    "mi", "mu", "mı", "mü", "ve", "ile", "icin", "gibi", "daha", "cok", "az", "bir",
-    "bu", "su", "o", "ne", "nasil", "neden", "niye", "ben", "sen", "biz", "benim",
+    "mi", "mu", "ve", "ile", "icin", "gibi", "daha", "cok", "az", "bir",
+    "bu", "o", "ne", "nasil", "neden", "niye", "ben", "sen", "biz", "benim",
     "bugun", "yarin", "dun", "var", "yok", "olur", "olurmu", "oluyor", "eder", "yapsam",
     "yesem", "icsem", "gitsem", "kadar", "gore", "ama", "fakat", "veya", "ya", "da", "de",
     "ki", "en", "her", "sey", "hakinda", "hakkinda", "acaba", "sizce", "sence", "abi",
-    "abicigim", "hocam", "koc", "bana", "bunu", "sunu",
+    "abicigim", "hocam", "koc", "bana", "bunu", "sunu", "olan", "olarak", "etmek",
+    "yapmak", "istiyorum", "lazim", "gerek", "sadece", "kendi", "boyle", "soyle",
 }
 
-_TOPIC_KEYWORDS: dict[str, list[str]] = {
-    "fasted_cardio": ["ac karnina", "fasted", "sabah kardiyo", "ac kardiyo", "sabah yuruyus"],
-    "carb_strategy": ["karbonhidrat", "karb", "pirinc", "patates", "glisemik", "bulgur", "yulaf"],
-    "protein_target": ["protein", "losin", "kas koruma", "tavuk", "whey", "gram protein"],
-    "deficit_size": ["kalori acigi", "acik", "hizli kilo", "haftalik kilo", "definasyon", "cut"],
-    "refeed": ["refeed", "cheat", "diet break", "kacamak", "yukleme", "odul ogunu"],
-    "cardio_type": ["hiit", "liss", "egimli yuruyus", "kosu", "bisiklet", "kardiyo turu", "adim"],
-    "training_in_cut": ["antrenman", "agirlik", "guc kaybi", "bench", "squat", "tekrar", "hacim", "rpe"],
-    "water_sodium": ["su tutumu", "odem", "sodyum", "tuz", "tarti", "su icmek", "kreatin su"],
-    "supplements": ["supplement", "takviye", "kreatin", "kafein", "whey", "magnezyum", "omega", "d vitamini"],
+# Domain-specific Turkish morphological stems & synonym expansions
+_EXACT_STEM_MAP: dict[str, list[str]] = {
+    "kardiyoya": ["kardiyo"],
+    "kardiyoyu": ["kardiyo"],
+    "kardiyodan": ["kardiyo"],
+    "kardiyoda": ["kardiyo"],
+    "kardiyom": ["kardiyo"],
+    "sodyumdan": ["sodyum"],
+    "sodyumu": ["sodyum"],
+    "sodyumun": ["sodyum"],
+    "sodyumla": ["sodyum"],
+    "proteinim": ["protein"],
+    "proteini": ["protein"],
+    "proteinin": ["protein"],
+    "proteinler": ["protein"],
+    "agirligim": ["agirlik"],
+    "agirligi": ["agirlik"],
+    "agirliklar": ["agirlik"],
+    "agirliklarim": ["agirlik"],
+    "tutuyorum": ["tutum", "su"],
+    "tutuyor": ["tutum"],
+    "tutma": ["tutum"],
+    "tutmasi": ["tutum"],
+    "tutumu": ["tutum"],
+    "tutumuna": ["tutum"],
+    "kacirdim": ["kacamak", "cheat"],
+    "kacirdik": ["kacamak", "cheat"],
+    "kacirmak": ["kacamak", "cheat"],
+    "bozdum": ["kacamak", "cheat"],
+    "bozmak": ["kacamak", "cheat"],
+    "dokulmesi": ["dokulme"],
+    "dokuluyor": ["dokulme"],
+    "dokulur": ["dokulme"],
+    "kaslarim": ["kas"],
+    "kaslari": ["kas"],
+    "kasim": ["kas"],
+    "kaslar": ["kas"],
+    "agriyor": ["agri", "toparlanma"],
+    "agrisi": ["agri", "toparlanma"],
+    "uykusuzluk": ["uyku"],
+    "uykum": ["uyku"],
+    "uyuyamiyorum": ["uyku"],
+    "uyudum": ["uyku"],
+    "kalorim": ["kalori"],
+    "kalorisi": ["kalori"],
+    "kaloriler": ["kalori"],
+    "kaloriyi": ["kalori"],
+    "karbonhidrati": ["karbonhidrat", "karb"],
+    "karbonhidratim": ["karbonhidrat", "karb"],
+    "karbonhidratlar": ["karbonhidrat", "karb"],
+    "yagim": ["yag"],
+    "yaglari": ["yag"],
+    "yaglanma": ["yag"],
+    "tartida": ["tarti"],
+    "tartim": ["tarti"],
+    "tartiya": ["tarti"],
+    "odemi": ["odem"],
+    "odemim": ["odem"],
+    "kreatini": ["kreatin"],
+    "kreatinin": ["kreatin"],
+    "kreatinle": ["kreatin"],
+    "antrenmanda": ["antrenman"],
+    "antrenmani": ["antrenman"],
+    "antrenmanim": ["antrenman"],
+    "diyette": ["diyet", "definasyon"],
+    "diyetim": ["diyet", "definasyon"],
+    "diyetimde": ["diyet", "definasyon"],
+    "definasyonda": ["definasyon", "cutting"],
+    "cuttingde": ["cutting", "definasyon"],
+    "patatesi": ["patates"],
+    "pirinci": ["pirinc"],
+    "baklavayi": ["baklava", "kacamak"],
+    "baklava": ["baklava", "kacamak"],
+    "lahmacunu": ["lahmacun", "kacamak"],
+    "lahmacun": ["lahmacun", "kacamak"],
+    "cayi": ["cay"],
+    "caylar": ["cay"],
+    "kahveyi": ["kahve", "kafein"],
+    "suyu": ["su"],
+    "suyum": ["su"],
 }
 
+_CANONICAL_ROOTS = {
+    "kreatin", "protein", "kafein", "kazein", "losin", "glikojen",
+    "sodyum", "potasyum", "magnezyum", "kalsiyum", "insulin", "kortizol",
+    "testosteron", "leptin", "ghrelin", "definasyon", "hidrasyon", "elektrolit",
+    "metabolizma", "karbonhidrat", "kardiyo", "antrenman", "kalori", "patates",
+    "pirinc", "bulgur", "yulaf", "baklava", "lahmacun", "tarcin", "kimyon",
+    "somon", "tavuk", "yumurta", "yogurt", "peynir", "salata", "brokoli",
+    "uyku", "stres", "plato", "refeed", "recomp", "cutting", "bulking",
+}
 
-def _extract_keywords(query: str) -> list[str]:
-    tokens = tokenize_tr(query)
-    filtered = [t for t in tokens if len(t) >= 2 and t not in _STOPWORDS]
-    return filtered if filtered else tokens
+_TR_SUFFIXES = (
+    "larimdan", "lerimden", "larindan", "lerinden",
+    "larimiz", "lerimiz", "larim", "lerim", "larin", "lerin",
+    "indan", "inden", "undan", "unden",
+    "iyor", "uyor", "iyorum", "uyorum",
+    "masi", "mesi", "mak", "mek",
+    "dan", "den", "tan", "ten", "nin", "nun",
+    "lar", "ler", "lik", "luk", "siz", "suz",
+    "iya", "iye", "iyi", "iyu", "yla", "yle",
+    "ya", "ye", "yi", "yu", "da", "de", "ta", "te",
+    "im", "um", "in", "un", "si", "su",
+)
+
+
+def _stem_token(tok: str) -> list[str]:
+    """Return [original, stemmed_roots...] for a normalized Turkish token."""
+    out: list[str] = [tok]
+    if tok in _CANONICAL_ROOTS:
+        return out
+    if tok in _EXACT_STEM_MAP:
+        for s in _EXACT_STEM_MAP[tok]:
+            if s not in out:
+                out.append(s)
+        return out
+
+    # Lightweight general Turkish suffix stripping for longer words
+    if len(tok) >= 6:
+        for suf in _TR_SUFFIXES:
+            if tok.endswith(suf) and len(tok) - len(suf) >= 4:
+                root = tok[: -len(suf)]
+                # Handle consonant softening (g -> k for agirlig -> agirlik)
+                if root.endswith("g"):
+                    alt = root[:-1] + "k"
+                    if alt not in out:
+                        out.append(alt)
+                if root not in out:
+                    out.append(root)
+                break
+    return out
+
+
+def extract_keywords(query: str) -> list[str]:
+    """Extract normalized Turkish keywords + stemmed roots while keeping 'su' (water)."""
+    cleaned = _RAW_SU_DEMONSTRATIVE_RE.sub(" ", query or "")
+    tokens = tokenize_tr(cleaned)
+    raw_filtered = [t for t in tokens if len(t) >= 2 and t not in _STOPWORDS]
+    if not raw_filtered:
+        raw_filtered = [t for t in tokens if len(t) >= 2]
+
+    expanded: list[str] = []
+    for tok in raw_filtered:
+        for stem in _stem_token(tok):
+            if stem not in _STOPWORDS and stem not in expanded:
+                expanded.append(stem)
+    return expanded
+
+
+# Word-boundary-safe topic patterns (matched on normalized text with \b boundaries!)
+_TOPIC_PATTERNS: dict[str, list[str]] = {
+    "fasted_cardio": [
+        r"\bac\s+karnina\b",
+        r"\bfasted\b",
+        r"\bsabah\s+kardiyo\w*\b",
+        r"\bac\s+kardiyo\w*\b",
+        r"\bsabah\s+yuruyus\w*\b",
+    ],
+    "supplements": [
+        r"\bsupplement\w*\b",
+        r"\btakviye\w*\b",
+        r"\bkreatin\w*\b",
+        r"\bkafein\w*\b",
+        r"\bwhey\b",
+        r"\bmagnezyum\w*\b",
+        r"\bomega\s*3\b",
+        r"\bd\s*vitamini\b",
+        r"\bpre\s*workout\b",
+    ],
+    "water_sodium": [
+        r"\bsu\s+tut\w*\b",
+        r"\bodem\w*\b",
+        r"\bsodyum\w*\b",
+        r"\btuz\b",
+        r"\btuzlu\w*\b",
+        r"\btarti\w*\b",
+        r"\bsu\s+ic\w*\b",
+    ],
+    "carb_strategy": [
+        r"\bkarbonhidrat\w*\b",
+        r"\bkarb\b",
+        r"\bpirinc\w*\b",
+        r"\bpatates\w*\b",
+        r"\bglisemik\b",
+        r"\bbulgur\w*\b",
+        r"\byulaf\w*\b",
+    ],
+    "protein_target": [
+        r"\bprotein\w*\b",
+        r"\blosin\b",
+        r"\bkas\s+koru\w*\b",
+        r"\bgram\s+protein\b",
+    ],
+    "refeed": [
+        r"\brefeed\b",
+        r"\bcheat\w*\b",
+        r"\bdiet\s+break\b",
+        r"\bkacamak\w*\b",
+        r"\bkacirdim\b",
+        r"\bbaklava\w*\b",
+        r"\blahmacun\w*\b",
+        r"\bodul\s+ogunu\b",
+    ],
+    "deficit_size": [
+        r"\bkalori\s+acig\w*\b",
+        r"\bhizli\s+kilo\b",
+        r"\bhaftalik\s+kilo\b",
+        r"\bdefinasyon\w*\b",
+        r"\bcutting\w*\b",
+        r"\bcut\b",
+        r"\bplato\w*\b",
+    ],
+    "cardio_type": [
+        r"\bhiit\b",
+        r"\bliss\b",
+        r"\begimli\s+yuruyus\w*\b",
+        r"\bkardiyo\s+tur\w*\b",
+        r"\bkardiyo\w*\b",
+        r"\badim\s+sayisi\b",
+        r"\b10000\s+adim\b",
+        r"\bkosu\b",
+    ],
+    "training_in_cut": [
+        r"\bantrenman\w*\b",
+        r"\bagirlik\w*\b",
+        r"\bguc\s+kayb\w*\b",
+        r"\bbench\b",
+        r"\bsquat\b",
+        r"\bdeadlift\b",
+        r"\bhacim\b",
+        r"\brpe\b",
+        r"\bkaslarim\b",
+    ],
+}
+
+# Shared surnames that must NOT trigger standalone single-token matching across different coaches
+_AMBIGUOUS_SURNAMES = {"aydin", "kaya", "guler", "okan", "baris", "fitness"}
+
+
+def _doc_tokens(text: str) -> list[str]:
+    return [t for t in tokenize_tr(text) if len(t) >= 2]
 
 
 def search_knowledge(
-    conn: sqlite3.Connection, query: str, limit: int = 4
+    conn: Any, query: str, limit: int = 4
 ) -> list[dict[str, Any]]:
-    """Query SQLite FTS5 knowledge_fts with Turkish normalization + token scoring fallback."""
-    keywords = _extract_keywords(query)
+    """Pure-Python Turkish-stemmed BM25/TF-IDF search (100% identical on SQLite & PostgreSQL, <1ms)."""
+    keywords = extract_keywords(query)
     if not keywords:
         return []
 
-    # Safe FTS5 OR prefix query
-    fts_terms = []
-    for kw in keywords[:10]:
-        safe = re.sub(r"[^a-z0-9]", "", kw)
-        if len(safe) >= 2:
-            fts_terms.append(f"{safe}*")
+    all_rows = conn.execute("SELECT * FROM knowledge_docs ORDER BY id ASC").fetchall()
+    if not all_rows:
+        return []
 
-    results: list[dict[str, Any]] = []
-    seen_ids: set[int] = set()
+    n_docs = len(all_rows)
+    docs_prepared: list[tuple[dict[str, Any], Counter[str], Counter[str], int]] = []
+    doc_freq: Counter[str] = Counter()
+    total_len = 0
 
-    if fts_terms:
-        fts_query = " OR ".join(fts_terms)
-        try:
-            rows = conn.execute(
-                """
-                SELECT kd.*, bm25(knowledge_fts) AS rank_score
-                FROM knowledge_fts
-                JOIN knowledge_docs kd ON kd.id = knowledge_fts.rowid
-                WHERE knowledge_fts MATCH ?
-                ORDER BY rank_score ASC
-                LIMIT ?
-                """,
-                (fts_query, limit * 2),
-            ).fetchall()
-            # Re-rank by exact keyword hit count + bm25 so multi-keyword matches win
-            scored: list[tuple[float, dict[str, Any]]] = []
-            for r in rows:
-                d = dict(r)
-                hay = d["search_norm"]
-                title_norm = normalize_tr(d["title"] + " " + d["tags"])
-                hit_count = sum(1 for kw in keywords if kw in hay)
-                title_hits = sum(2 for kw in keywords if kw in title_norm)
-                score = hit_count + title_hits - float(d.get("rank_score") or 0.0) * 0.15
-                scored.append((score, d))
-            scored.sort(key=lambda x: -x[0])
-            for _, d in scored[:limit]:
-                seen_ids.add(d["id"])
-                results.append(
-                    {
-                        "id": d["id"],
-                        "slug": d["slug"],
-                        "title": d["title"],
-                        "category": d["category"],
-                        "summary": d["summary"],
-                        "content": d["content"],
-                        "source_ref": d["source_ref"],
-                    }
-                )
-        except sqlite3.OperationalError:
-            pass
+    for r in all_rows:
+        d = dict(r)
+        body_toks = _doc_tokens(d["search_norm"])
+        title_toks = _doc_tokens(f"{d['title']} {d['tags']}")
+        body_tf = Counter(body_toks)
+        title_tf = Counter(title_toks)
+        doc_len = max(1, len(body_toks))
+        total_len += doc_len
+        docs_prepared.append((d, body_tf, title_tf, doc_len))
 
-    # Fallback scan if FTS returned fewer than limit
-    if len(results) < limit:
-        all_rows = conn.execute("SELECT * FROM knowledge_docs").fetchall()
-        scored_fb: list[tuple[int, dict[str, Any]]] = []
-        for r in all_rows:
-            if r["id"] in seen_ids:
+        # Count document frequency per query keyword (prefix-aware for Turkish morphology)
+        for kw in keywords:
+            if kw in body_tf or any(bt.startswith(kw) for bt in body_tf):
+                doc_freq[kw] += 1
+
+    avgdl = max(1.0, total_len / n_docs)
+    k1 = 1.5
+    b = 0.75
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for d, body_tf, title_tf, doc_len in docs_prepared:
+        bm25_score = 0.0
+        matched_kws = 0
+        for kw in keywords:
+            df = doc_freq.get(kw, 0)
+            if df == 0:
                 continue
-            hay = r["search_norm"]
-            hits = sum(1 for kw in keywords if kw in hay)
-            if hits > 0:
-                scored_fb.append((hits, dict(r)))
-        scored_fb.sort(key=lambda x: -x[0])
-        for _, d in scored_fb[: limit - len(results)]:
-            results.append(
-                {
-                    "id": d["id"],
-                    "slug": d["slug"],
-                    "title": d["title"],
-                    "category": d["category"],
-                    "summary": d["summary"],
-                    "content": d["content"],
-                    "source_ref": d["source_ref"],
-                }
-            )
+            # Exact token match + prefix match on stemmed Turkish forms
+            tf_body = body_tf.get(kw, 0)
+            if tf_body == 0:
+                tf_body = sum(cnt for bt, cnt in body_tf.items() if bt.startswith(kw))
+            if tf_body == 0:
+                continue
 
-    return results
+            matched_kws += 1
+            idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+            denom = tf_body + k1 * (1.0 - b + b * (doc_len / avgdl))
+            bm25_score += idf * ((tf_body * (k1 + 1.0)) / denom)
+
+            # Strong title/tag relevance boost
+            tf_title = title_tf.get(kw, 0)
+            if tf_title == 0:
+                tf_title = sum(cnt for tt, cnt in title_tf.items() if tt.startswith(kw))
+            if tf_title > 0:
+                bm25_score += idf * 1.85
+
+        if bm25_score > 0:
+            # Bonus for matching multiple distinct query concepts
+            final_score = bm25_score + matched_kws * 0.45
+            scored.append((final_score, d))
+
+    scored.sort(key=lambda x: -x[0])
+    return [
+        {
+            "id": d["id"],
+            "slug": d["slug"],
+            "title": d["title"],
+            "category": d["category"],
+            "summary": d["summary"],
+            "content": d["content"],
+            "source_ref": d["source_ref"],
+        }
+        for _, d in scored[:limit]
+    ]
+
+
+def _detect_topics(q_norm: str) -> list[str]:
+    matched: list[str] = []
+    for topic, patterns in _TOPIC_PATTERNS.items():
+        if any(re.search(pat, q_norm) for pat in patterns):
+            matched.append(topic)
+    return matched
 
 
 def find_relevant_coach_refs(
-    conn: sqlite3.Connection, query: str, limit: int = 3
+    conn: Any, query: str, limit: int = 3
 ) -> list[dict[str, Any]]:
-    """Find Turkish coaches explicitly mentioned OR holding stances on the query's topic."""
-    q_norm = normalize_tr(query)
+    """Find Turkish coaches explicitly mentioned OR holding stances across matched topics."""
+    cleaned = _RAW_SU_DEMONSTRATIVE_RE.sub(" ", query or "")
+    q_norm = normalize_tr(cleaned)
     if not q_norm:
         return []
 
     refs: list[dict[str, Any]] = []
     seen: set[tuple[int, str]] = set()
 
-    # 1. Detect matching topic(s)
-    matched_topics: list[str] = []
-    for topic, kws in _TOPIC_KEYWORDS.items():
-        if any(kw in q_norm for kw in kws):
-            matched_topics.append(topic)
+    matched_topics = _detect_topics(q_norm)
+    coaches = conn.execute("SELECT * FROM coaches ORDER BY id ASC").fetchall()
 
-    # 2. Check if user explicitly named any coach (including aliases like "Şahan Aydın")
-    coaches = conn.execute("SELECT * FROM coaches").fetchall()
-    named_coaches: list[sqlite3.Row] = []
+    # Pass 1: Exact full name or full alias match (prevents "Güray Aydın" pulling "Şahan Aydın"!)
+    named_coaches: list[Any] = []
+    named_ids: set[int] = set()
+
     for c in coaches:
-        name_variants = [c["name"]] + [a.strip() for a in (c["aliases"] or "").split(",") if a.strip()]
-        for v in name_variants:
-            v_norm = normalize_tr(v)
-            if len(v_norm) >= 4 and v_norm in q_norm:
-                named_coaches.append(c)
-                break
-            # Check individual surname/nickname token for unique matches
-            parts = [p for p in v_norm.split() if len(p) >= 5]
-            if any(p in q_norm for p in parts):
-                named_coaches.append(c)
-                break
+        # Build clean normalized name & alias phrases (strip parentheses like "Ağırsağlam (Furkan Kaya)")
+        raw_variants = [c["name"]] + [
+            a.strip() for a in (c["aliases"] or "").split(",") if a.strip()
+        ]
+        # Also split parenthesized parts
+        variants: list[str] = []
+        for rv in raw_variants:
+            variants.append(rv)
+            for part in re.findall(r"[^()]+", rv):
+                if part.strip():
+                    variants.append(part.strip())
 
-    # Add explicit coach matches first
+        matched_full = False
+        for v in variants:
+            v_norm = normalize_tr(v)
+            if len(v_norm) >= 4 and re.search(rf"\b{re.escape(v_norm)}\b", q_norm):
+                matched_full = True
+                break
+        if matched_full:
+            named_coaches.append(c)
+            named_ids.add(c["id"])
+
+    # Pass 2: Unambiguous unique single-word tokens (only if not matched in Pass 1 and NOT an ambiguous surname!)
+    for c in coaches:
+        if c["id"] in named_ids:
+            continue
+        raw_variants = [c["name"]] + [
+            a.strip() for a in (c["aliases"] or "").split(",") if a.strip()
+        ]
+        tokens: set[str] = set()
+        for rv in raw_variants:
+            for tok in tokenize_tr(rv):
+                if len(tok) >= 5 and tok not in _AMBIGUOUS_SURNAMES:
+                    tokens.add(tok)
+        if any(re.search(rf"\b{re.escape(tok)}\b", q_norm) for tok in tokens):
+            named_coaches.append(c)
+            named_ids.add(c["id"])
+
+    # Add explicit coach matches first (across primary matched topic)
     for c in named_coaches:
         topic_to_use = matched_topics[0] if matched_topics else "training_in_cut"
         st = conn.execute(
@@ -181,29 +440,42 @@ def find_relevant_coach_refs(
         if len(refs) >= limit:
             return refs
 
-    # 3. Otherwise pull diverse perspectives for the detected topic
+    # If user explicitly named coaches, don't pad with unrelated coaches unless only 1 coach and multiple topics?
+    # Better: if user asked specifically "Güray Aydın ve Ağırsağlam ne diyor?", return ONLY those explicitly asked coaches!
+    if named_coaches:
+        return refs
+
+    # Pass 3: Pull diverse perspectives evenly across ALL matched topics (at least 1 per topic!)
     if matched_topics:
-        primary_topic = matched_topics[0]
-        rows = conn.execute(
-            """
-            SELECT c.id AS coach_id, c.name AS coach_name, c.school,
-                   cs.topic, cs.stance, cs.summary, cs.detail
-            FROM coach_stances cs
-            JOIN coaches c ON c.id = cs.coach_id
-            WHERE cs.topic = ?
-            ORDER BY c.id ASC
-            """,
-            (primary_topic,),
-        ).fetchall()
-        # Pick contrasting schools (e.g., index 0, 2, 5 -> evidence-based, medical, modern/classic)
-        picks = [rows[i] for i in (0, 2, 5, 8, 1) if i < len(rows)]
-        for r in picks:
-            key = (r["coach_id"], r["topic"])
-            if key in seen:
-                continue
-            seen.add(key)
-            refs.append(dict(r))
-            if len(refs) >= limit:
-                break
+        pick_indices = (0, 2, 5, 8, 1)  # Evidence-based, Medical, Modern, Powerlifting, Practical
+        topic_rows_map: dict[str, list[Any]] = {}
+        for t in matched_topics:
+            topic_rows_map[t] = conn.execute(
+                """
+                SELECT c.id AS coach_id, c.name AS coach_name, c.school,
+                       cs.topic, cs.stance, cs.summary, cs.detail
+                FROM coach_stances cs
+                JOIN coaches c ON c.id = cs.coach_id
+                WHERE cs.topic = ?
+                ORDER BY c.id ASC
+                """,
+                (t,),
+            ).fetchall()
+
+        # Round-robin across matched topics so every matched topic gets representation
+        for round_idx in range(len(pick_indices)):
+            for t_idx, t in enumerate(matched_topics):
+                rows = topic_rows_map.get(t) or []
+                idx = pick_indices[(round_idx + t_idx) % len(pick_indices)]
+                if idx >= len(rows):
+                    continue
+                r = rows[idx]
+                key = (r["coach_id"], r["topic"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                refs.append(dict(r))
+                if len(refs) >= limit:
+                    return refs
 
     return refs

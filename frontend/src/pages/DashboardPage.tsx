@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -22,6 +22,7 @@ import { MacroRings } from '../components/MacroRings';
 
 interface DashboardPageProps {
   selectedDate: string;
+  profileVersion: number;
   onDateChange: (date: string) => void;
   onOpenCravingRescue: () => void;
   onGoToNutrition: (mealType?: MealType) => void;
@@ -31,6 +32,7 @@ interface DashboardPageProps {
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   selectedDate,
+  profileVersion,
   onDateChange,
   onOpenCravingRescue,
   onGoToNutrition,
@@ -41,9 +43,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [copying, setCopying] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
-  const [editGrams, setEditGrams] = useState<number>(100);
+  const [editGramsStr, setEditGramsStr] = useState<string>('100');
   const [stepsInput, setStepsInput] = useState<string>('');
   const [sleepInput, setSleepInput] = useState<string>('');
+
+  const metricsRef = useRef<DailyMetrics | null>(null);
+  const metricReqSeqRef = useRef<number>(0);
 
   const today = getTodayStr();
   const yesterday = shiftDate(today, -1);
@@ -54,6 +59,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     try {
       const res = await api.getNutritionDay(selectedDate);
       setDay(res);
+      metricsRef.current = res.metrics;
       setStepsInput(String(res.metrics?.steps ?? 0));
       setSleepInput(res.metrics?.sleep_hours != null ? String(res.metrics.sleep_hours) : '');
     } catch (err) {
@@ -65,21 +71,38 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   useEffect(() => {
     loadDay();
-  }, [loadDay]);
+  }, [loadDay, profileVersion]);
 
-  const updateMetric = async (patch: Partial<DailyMetrics>) => {
-    if (!day) return;
-    try {
-      const updated = await api.updateDailyMetrics({
-        ...day.metrics,
+  // Functional atomic update so rapid +250ml / +1000 step clicks NEVER overwrite each other!
+  const updateMetric = useCallback(
+    async (patchOrFn: Partial<DailyMetrics> | ((current: DailyMetrics) => Partial<DailyMetrics>)) => {
+      const current = metricsRef.current;
+      if (!current) return;
+      const patch = typeof patchOrFn === 'function' ? patchOrFn(current) : patchOrFn;
+      const optimistic: DailyMetrics = {
+        ...current,
         ...patch,
         date: selectedDate,
-      });
-      setDay((prev) => (prev ? { ...prev, metrics: updated } : prev));
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Metrik güncellenemedi.');
-    }
-  };
+      };
+      metricsRef.current = optimistic;
+      setDay((prev) => (prev ? { ...prev, metrics: optimistic } : prev));
+      if (patch.steps !== undefined) {
+        setStepsInput(String(optimistic.steps));
+      }
+
+      const seq = ++metricReqSeqRef.current;
+      try {
+        const updated = await api.updateDailyMetrics(optimistic);
+        if (seq === metricReqSeqRef.current) {
+          metricsRef.current = updated;
+          setDay((prev) => (prev ? { ...prev, metrics: updated } : prev));
+        }
+      } catch (err) {
+        onToast('error', err instanceof Error ? err.message : 'Metrik güncellenemedi.');
+      }
+    },
+    [selectedDate, onToast]
+  );
 
   const handleToggleEaten = async (entry: NutritionEntry) => {
     const nextStatus = entry.status === 'eaten' ? 'planned' : 'eaten';
@@ -90,7 +113,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       });
       onToast(
         'success',
-        nextStatus === 'eaten' ? `${entry.food_name} yenildi işaretlendi ✓` : `${entry.food_name} planlıya alındı`
+        nextStatus === 'eaten'
+          ? `${entry.food_name} yenildi işaretlendi ✓`
+          : `${entry.food_name} planlıya alındı`
       );
       await loadDay();
     } catch (err) {
@@ -99,11 +124,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   const handleSaveGrams = async (entry: NutritionEntry) => {
-    if (!editGrams || editGrams <= 0) return;
+    const parsed = parseFloat(editGramsStr.replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed < 0.1) {
+      onToast('error', 'Geçerli bir gramaj gir (en az 0.1g).');
+      return;
+    }
     try {
-      await api.patchNutritionEntry(entry.id, { grams: editGrams });
+      await api.patchNutritionEntry(entry.id, { grams: parsed });
       setEditingEntryId(null);
-      onToast('success', `${entry.food_name} → ${editGrams}g güncellendi.`);
+      onToast('success', `${entry.food_name} → ${fmtNum(parsed, parsed < 5 ? 1 : 0)}g güncellendi.`);
       await loadDay();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Gramaj güncellenemedi.');
@@ -124,12 +153,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setCopying(true);
     try {
       const res = await api.copyYesterday(selectedDate, 'planned');
-      const count = res?.copied_count ?? res?.entries?.length;
-      onToast(
-        'success',
-        count ? `Dünden ${count} öğün bugünün planına kopyalandı.` : 'Dünkü öğünler bugüne kopyalandı.'
-      );
-      await loadDay();
+      const count = res?.copied_count ?? res?.entries?.length ?? 0;
+      if (count === 0) {
+        onToast('info', 'Dün için kopyalanacak öğün kaydı bulunamadı.');
+      } else {
+        onToast('success', `Dünden ${count} öğün bugünün planına kopyalandı.`);
+        await loadDay();
+      }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Dünü kopyalama başarısız.');
     } finally {
@@ -228,16 +258,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </button>
           </div>
 
-          <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-medium text-zinc-200 cursor-pointer hover:border-zinc-700">
-            <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+          {/* Chrome & iOS Safari reliable date picker */}
+          <div className="relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-medium text-zinc-200 hover:border-zinc-700 overflow-hidden">
+            <Calendar className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span>{fmtDateTr(selectedDate)}</span>
             <input
               type="date"
+              aria-label="Tarih seç"
               value={selectedDate}
               onChange={(e) => e.target.value && onDateChange(e.target.value)}
-              className="sr-only"
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
             />
-          </label>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -246,7 +278,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             disabled={copying}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold transition-colors"
           >
-            {copying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Copy className="w-3.5 h-3.5 text-cyan-400" />}
+            {copying ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-cyan-400" />
+            )}
             Dünü Kopyala
           </button>
 
@@ -281,6 +317,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             eaten={day.totals_eaten}
             planned={day.totals_planned}
             remaining={day.remaining}
+            remainingAll={day.remaining_all}
           />
 
           {/* Quick Daily Metrics Grid: Water, Steps, Sleep, Salt */}
@@ -309,20 +346,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
               <div className="grid grid-cols-3 gap-1.5">
                 <button
-                  onClick={() => updateMetric({ water_ml: Math.max(0, waterMl - 250) })}
-                  className="py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-400"
+                  onClick={() => updateMetric((cur) => ({ water_ml: Math.max(0, (cur.water_ml || 0) - 250) }))}
+                  className="py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-400 active:scale-95"
                 >
                   -250
                 </button>
                 <button
-                  onClick={() => updateMetric({ water_ml: waterMl + 250 })}
-                  className="py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-xs font-bold text-cyan-300"
+                  onClick={() => updateMetric((cur) => ({ water_ml: (cur.water_ml || 0) + 250 }))}
+                  className="py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-xs font-bold text-cyan-300 active:scale-95"
                 >
                   +250 ml
                 </button>
                 <button
-                  onClick={() => updateMetric({ water_ml: waterMl + 500 })}
-                  className="py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-xs font-bold text-cyan-200"
+                  onClick={() => updateMetric((cur) => ({ water_ml: (cur.water_ml || 0) + 500 }))}
+                  className="py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-xs font-bold text-cyan-200 active:scale-95"
                 >
                   +500 ml
                 </button>
@@ -364,22 +401,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
-                  onClick={() => {
-                    const next = steps + 1000;
-                    setStepsInput(String(next));
-                    updateMetric({ steps: next });
-                  }}
-                  className="py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-bold text-emerald-300"
+                  onClick={() => updateMetric((cur) => ({ steps: (cur.steps || 0) + 1000 }))}
+                  className="py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-bold text-emerald-300 active:scale-95"
                 >
                   +1.000 adım
                 </button>
                 <button
-                  onClick={() => {
-                    const next = steps + 2500;
-                    setStepsInput(String(next));
-                    updateMetric({ steps: next });
-                  }}
-                  className="py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200"
+                  onClick={() => updateMetric((cur) => ({ steps: (cur.steps || 0) + 2500 }))}
+                  className="py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 active:scale-95"
                 >
                   +2.500 adım
                 </button>
@@ -406,7 +435,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   value={sleepInput}
                   onChange={(e) => setSleepInput(e.target.value)}
                   onBlur={() => {
-                    const val = sleepInput ? Number(sleepInput) : null;
+                    const val = sleepInput.trim() !== '' ? Number(sleepInput) : null;
                     updateMetric({ sleep_hours: val });
                   }}
                   className="w-20 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-base font-bold text-zinc-100 tabular-nums focus:outline-none focus:border-violet-400"
@@ -484,7 +513,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   Bu gün için henüz planlanmış veya yenmiş öğün yok.
                 </p>
                 <p className="text-xs text-zinc-400 max-w-md mx-auto">
-                  220+ Türk market besininden bugünü planla, tek tıkla dünkü planı kopyala ya da
+                  380+ Türk market besininden bugünü planla, tek tıkla dünkü planı kopyala ya da
                   hazır öğün şablonlarını uygula.
                 </p>
                 <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
@@ -592,9 +621,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                         <span className="inline-flex items-center gap-1">
                                           <input
                                             type="number"
-                                            min={1}
-                                            value={editGrams}
-                                            onChange={(e) => setEditGrams(Number(e.target.value))}
+                                            min={0.1}
+                                            step="any"
+                                            inputMode="decimal"
+                                            value={editGramsStr}
+                                            onChange={(e) => setEditGramsStr(e.target.value)}
                                             className="w-16 rounded bg-zinc-950 border border-emerald-500 px-1.5 py-0.5 text-xs text-zinc-100 tabular-nums"
                                           />
                                           <button
@@ -614,13 +645,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                         <button
                                           onClick={() => {
                                             setEditingEntryId(entry.id);
-                                            setEditGrams(entry.grams);
+                                            setEditGramsStr(String(entry.grams));
                                           }}
                                           className="underline decoration-dotted underline-offset-2 hover:text-emerald-300 tabular-nums"
                                           title="Gramajı düzenle"
                                         >
-                                          {fmtNum(entry.grams)}g ({entry.state === 'cooked' ? 'pişmiş' : 'çiğ'})
+                                          {fmtNum(entry.grams, entry.grams < 5 ? 1 : 0)}g (
+                                          {entry.state === 'cooked' ? 'pişmiş' : 'çiğ'})
                                         </button>
+                                      )}
+                                      {entry.notes && (
+                                        <span className="text-cyan-300/80">• {entry.notes}</span>
                                       )}
                                       {entry.logged_at && <span>• {entry.logged_at}</span>}
                                       <span className="tabular-nums text-zinc-500">

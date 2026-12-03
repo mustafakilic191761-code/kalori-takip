@@ -1,11 +1,24 @@
 ﻿[CmdletBinding()]
 param(
     [int]$Port = 8080,
-    [switch]$IncludeOllama
+    [switch]$IncludeOllama,
+    [switch]$Force
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+function Test-IsKaloriBackendProcess {
+    param(
+        [string]$ProcessName,
+        [string]$CommandLine,
+        [string]$ParentCommandLine
+    )
+    $nameOk = ($ProcessName -match '^python(\d+(\.\d+)?)?(\.exe)?$') -or ($ProcessName -match '^uvicorn(\.exe)?$')
+    $cmdCombined = "$CommandLine $ParentCommandLine"
+    $cmdOk = ($cmdCombined -match 'uvicorn') -or ($cmdCombined -match 'app\.main:app') -or ($cmdCombined -match 'kalori-takip')
+    return ($nameOk -and ($cmdOk -or [string]::IsNullOrWhiteSpace($CommandLine)))
+}
 
 Write-Host "Kalori Takip ($Port portu) durduruluyor..." -ForegroundColor Cyan
 
@@ -32,27 +45,49 @@ if ($pids.Count -eq 0) {
 
 $pids = @($pids | Where-Object { $_ -gt 0 } | Select-Object -Unique)
 
+$skippedForeign = $false
+
 if ($pids.Count -eq 0) {
     Write-Host "[BİLGİ] $Port portunda çalışan bir sunucu bulunamadı." -ForegroundColor Yellow
 } else {
     foreach ($procId in $pids) {
         $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
         $procName = if ($proc) { $proc.ProcessName } else { 'Bilinmeyen' }
+        $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
+        $cmdLine = if ($cim) { [string]$cim.CommandLine } else { '' }
+
+        $parent = $null
+        $parentCmd = ''
+        if ($cim -and $cim.ParentProcessId) {
+            $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($cim.ParentProcessId)" -ErrorAction SilentlyContinue
+            if ($parent) { $parentCmd = [string]$parent.CommandLine }
+        }
+
+        $isKalori = Test-IsKaloriBackendProcess -ProcessName $procName -CommandLine $cmdLine -ParentCommandLine $parentCmd
+        if (-not $isKalori -and -not $Force) {
+            $skippedForeign = $true
+            Write-Host "[UYARI] Port $Port üzerindeki süreç Kalori Takip (Python/uvicorn) gibi görünmüyor; güvenlik için durdurulmadı!" -ForegroundColor Yellow
+            Write-Host "  Süreç      : $procName (PID: $procId)" -ForegroundColor White
+            if ($cmdLine) {
+                Write-Host "  Komut      : $cmdLine" -ForegroundColor DarkGray
+            }
+            Write-Host "  Zorla kapatmak isterseniz: .\scripts\stop_app.ps1 -Port $Port -Force" -ForegroundColor Cyan
+            continue
+        }
+
         Write-Host "  Durduruluyor: $procName (PID: $procId)..." -ForegroundColor White
 
-        # Varsa reload/parent python sürecini de yakala
-        try {
-            $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
-            if ($cim -and $cim.ParentProcessId) {
-                $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($cim.ParentProcessId)" -ErrorAction SilentlyContinue
-                if ($parent -and $parent.CommandLine -match 'uvicorn' -and $parent.CommandLine -match 'app\.main:app') {
-                    Write-Host "  Üst süreç durduruluyor: $($parent.Name) (PID: $($parent.ProcessId))..." -ForegroundColor White
-                    Stop-Process -Id $parent.ProcessId -Force -ErrorAction SilentlyContinue
-                }
-            }
-        } catch {}
+        # Varsa reload/uv üst python sürecini de yakala
+        if ($parent -and $parent.CommandLine -match 'uvicorn' -and $parent.CommandLine -match 'app\.main:app') {
+            Write-Host "  Üst süreç durduruluyor: $($parent.Name) (PID: $($parent.ProcessId))..." -ForegroundColor White
+            Stop-Process -Id $parent.ProcessId -Force -ErrorAction SilentlyContinue
+        }
 
         Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($skippedForeign) {
+        exit 1
     }
 
     # Portun serbest kaldığını doğrula

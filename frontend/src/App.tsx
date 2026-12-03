@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Zap } from 'lucide-react';
 import { Layout, type NavTab } from './components/Layout';
 import { OnboardingModal } from './components/OnboardingModal';
 import { CravingRescueModal } from './components/CravingRescueModal';
 import { ToastContainer, type ToastItem } from './components/Toast';
+import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { NutritionPage } from './pages/NutritionPage';
 import { WhatIfPage } from './pages/WhatIfPage';
@@ -11,8 +13,14 @@ import { WeightPage } from './pages/WeightPage';
 import { CoachesPage } from './pages/CoachesPage';
 import { CoachChatPage, type PendingChatIntent } from './pages/CoachChatPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { api, getTodayStr } from './lib/api';
-import type { HealthResponse, MealType, Profile } from './types/api';
+import {
+  api,
+  clearAuthToken,
+  getAuthToken,
+  getTodayStr,
+  setUnauthorizedListener,
+} from './lib/api';
+import type { AuthStatusResponse, AuthUser, HealthResponse, MealType, Profile } from './types/api';
 
 const TAB_ROUTES: Record<NavTab, string> = {
   dashboard: '/',
@@ -25,32 +33,62 @@ const TAB_ROUTES: Record<NavTab, string> = {
   settings: '/ayarlar',
 };
 
+const ROUTE_ALIASES: Record<string, NavTab> = {
+  '/': 'dashboard',
+  '/dashboard': 'dashboard',
+  '/beslenme': 'nutrition',
+  '/nutrition': 'nutrition',
+  '/bunu-yesem': 'whatif',
+  '/whatif': 'whatif',
+  '/what-if': 'whatif',
+  '/antrenman': 'workout',
+  '/workout': 'workout',
+  '/workouts': 'workout',
+  '/kilo': 'weight',
+  '/weight': 'weight',
+  '/koclar': 'coaches',
+  '/coaches': 'coaches',
+  '/ai-koc': 'chat',
+  '/chat': 'chat',
+  '/coach': 'chat',
+  '/ayarlar': 'settings',
+  '/settings': 'settings',
+};
+
 function pathToTab(pathname: string): NavTab {
-  const clean = pathname.replace(/\/+$/, '') || '/';
-  for (const [tab, route] of Object.entries(TAB_ROUTES) as Array<[NavTab, string]>) {
-    if (route === clean) return tab;
-  }
-  return 'dashboard';
+  const clean = (pathname.replace(/\/+$/, '') || '/').toLowerCase();
+  return ROUTE_ALIASES[clean] || 'dashboard';
 }
 
 export function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse>({
+    multi_user: true,
+    user_count: 0,
+    needs_admin_setup: false,
+    invite_required: true,
+  });
+  const [user, setUser] = useState<AuthUser | null>(null);
+
   const [activeTab, setActiveTab] = useState<NavTab>(() => pathToTab(window.location.pathname));
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayStr());
   const [nutritionMealHint, setNutritionMealHint] = useState<MealType>('ogle');
 
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileVersion, setProfileVersion] = useState(0);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [cravingModalOpen, setCravingModalOpen] = useState(false);
   const [pendingChatIntent, setPendingChatIntent] = useState<PendingChatIntent | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const bootstrappingRef = useRef(true);
 
   const pushToast = useCallback((type: 'success' | 'error' | 'info', message: string) => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
     setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
+    }, 4500);
   }, []);
 
   const dismissToast = useCallback((id: number) => {
@@ -79,13 +117,134 @@ export function App() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    refreshHealth();
+  const handleProfileSet = useCallback((updated: Profile) => {
+    setProfile(updated);
+    setProfileVersion((v) => v + 1);
+  }, []);
+
+  const refreshProfile = useCallback(() => {
+    if (!getAuthToken()) return;
     api
       .getProfile()
-      .then(setProfile)
+      .then((p) => {
+        setProfile(p);
+        setProfileVersion((v) => v + 1);
+      })
       .catch(() => {});
-  }, [refreshHealth]);
+  }, []);
+
+  const refreshUser = useCallback(() => {
+    if (!getAuthToken()) return;
+    api
+      .getMe()
+      .then(setUser)
+      .catch(() => {});
+  }, []);
+
+  const resetSessionState = useCallback(
+    (showExpiredToast = false, skipStatusFetch = false) => {
+      clearAuthToken();
+      setUser(null);
+      setProfile(null);
+      setActiveTab('dashboard');
+      setSelectedDate(getTodayStr());
+      setNutritionMealHint('ogle');
+      setOnboardingDismissed(false);
+      setCravingModalOpen(false);
+      setPendingChatIntent(null);
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const preserved = new URLSearchParams();
+        if (sp.has('davet')) preserved.set('davet', sp.get('davet') || '');
+        if (sp.has('invite')) preserved.set('invite', sp.get('invite') || '');
+        const qs = preserved.toString();
+        window.history.replaceState({}, '', qs ? `/?${qs}` : '/');
+      } catch {
+        // ignore
+      }
+      if (!skipStatusFetch) {
+        api
+          .getAuthStatus()
+          .then(setAuthStatus)
+          .catch(() => {});
+      }
+      if (showExpiredToast) {
+        pushToast('info', 'Oturumun sona erdi, lütfen tekrar giriş yap.');
+      }
+    },
+    [pushToast]
+  );
+
+  // Register global 401 listener once (skip during initial bootstrap to prevent duplicate /api/auth/status!)
+  useEffect(() => {
+    setUnauthorizedListener(() => {
+      if (bootstrappingRef.current) return;
+      resetSessionState(true);
+    });
+    return () => setUnauthorizedListener(null);
+  }, [resetSessionState]);
+
+  // Initial bootstrap: ONLY public endpoints (/api/auth/status, /api/health) first;
+  // only call /api/auth/me when a Bearer token exists (zero 401 spam!)
+  useEffect(() => {
+    let active = true;
+    bootstrappingRef.current = true;
+    const bootstrap = async () => {
+      try {
+        const [statusRes, healthRes] = await Promise.all([
+          api.getAuthStatus().catch(() => null),
+          api.getHealth().catch(() => null),
+        ]);
+        if (!active) return;
+        if (statusRes) setAuthStatus(statusRes);
+        if (healthRes) setHealth(healthRes);
+
+        const token = getAuthToken();
+        if (token && !statusRes?.needs_admin_setup) {
+          try {
+            const me = await api.getMe();
+            if (!active) return;
+            setUser(me);
+          } catch {
+            clearAuthToken();
+            if (active) setUser(null);
+          }
+        }
+      } finally {
+        bootstrappingRef.current = false;
+        if (active) setAuthReady(true);
+      }
+    };
+    bootstrap();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load user's isolated profile ONLY after authenticated
+  useEffect(() => {
+    if (!user) {
+      setProfile(null);
+      return;
+    }
+    refreshProfile();
+    refreshHealth();
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleAuthenticated = useCallback(
+    (loggedInUser: AuthUser) => {
+      setOnboardingDismissed(false);
+      setUser(loggedInUser);
+      setAuthStatus((prev) => ({ ...prev, needs_admin_setup: false }));
+      pushToast('success', `Hoş geldin, ${loggedInUser.display_name}!`);
+    },
+    [pushToast]
+  );
+
+  const handleLogout = useCallback(() => {
+    resetSessionState(false);
+    pushToast('info', 'Çıkış yapıldı.');
+  }, [resetSessionState, pushToast]);
 
   const handleOpenChatWithPrompt = useCallback(
     (
@@ -99,6 +258,29 @@ export function App() {
     [navigate]
   );
 
+  if (!authReady) {
+    return (
+      <div className="min-h-[100dvh] bg-[#09090b] text-zinc-100 flex flex-col items-center justify-center gap-3 p-6">
+        <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
+          <Zap className="w-6 h-6 text-emerald-400" />
+        </div>
+        <div className="flex items-center gap-2 text-xs text-zinc-400">
+          <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+          <span>Kalori Takip hazırlanıyor...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <>
+        <AuthPage authStatus={authStatus} onAuthenticated={handleAuthenticated} />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
   const showOnboarding = Boolean(profile && !profile.onboarding_completed && !onboardingDismissed);
 
   return (
@@ -106,6 +288,8 @@ export function App() {
       <Layout
         activeTab={activeTab}
         onSelectTab={navigate}
+        user={user}
+        onLogout={handleLogout}
         profile={profile}
         health={health}
         onOpenCravingRescue={() => setCravingModalOpen(true)}
@@ -113,6 +297,7 @@ export function App() {
         {activeTab === 'dashboard' && (
           <DashboardPage
             selectedDate={selectedDate}
+            profileVersion={profileVersion}
             onDateChange={setSelectedDate}
             onOpenCravingRescue={() => setCravingModalOpen(true)}
             onGoToNutrition={(meal) => {
@@ -127,6 +312,7 @@ export function App() {
         {activeTab === 'nutrition' && (
           <NutritionPage
             selectedDate={selectedDate}
+            profileVersion={profileVersion}
             initialMealType={nutritionMealHint}
             onToast={pushToast}
           />
@@ -144,6 +330,7 @@ export function App() {
         {activeTab === 'workout' && (
           <WorkoutPage
             selectedDate={selectedDate}
+            onQuotaRefresh={refreshUser}
             onContinueInChat={(prompt, workoutId) =>
               handleOpenChatWithPrompt(prompt, 'workout', workoutId)
             }
@@ -154,6 +341,7 @@ export function App() {
         {activeTab === 'weight' && (
           <WeightPage
             profile={profile}
+            onProfileRefresh={refreshProfile}
             onAskCoach={(prompt) => handleOpenChatWithPrompt(prompt, 'general')}
             onToast={pushToast}
           />
@@ -168,18 +356,23 @@ export function App() {
 
         {activeTab === 'chat' && (
           <CoachChatPage
+            user={user}
+            health={health}
             pendingIntent={pendingChatIntent}
             onClearPendingIntent={() => setPendingChatIntent(null)}
+            onQuotaRefresh={refreshUser}
             onToast={pushToast}
           />
         )}
 
         {activeTab === 'settings' && (
           <SettingsPage
+            user={user}
             profile={profile}
             health={health}
-            onProfileUpdated={setProfile}
+            onProfileUpdated={handleProfileSet}
             onHealthRefresh={refreshHealth}
+            onUserRefresh={refreshUser}
             onToast={pushToast}
           />
         )}
@@ -189,7 +382,7 @@ export function App() {
         <OnboardingModal
           profile={profile}
           onComplete={(updated) => {
-            setProfile(updated);
+            handleProfileSet(updated);
             pushToast('success', 'Profilin ve hedeflerin hazır! Başarılar 💪');
           }}
           onSkip={() => setOnboardingDismissed(true)}

@@ -2,20 +2,76 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import re
+from datetime import date as dt_date
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
+
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-# ---------- 3.1 Health ----------
+def validate_iso_date(v: str) -> str:
+    """Strictly validate YYYY-MM-DD calendar date; raises ValueError -> HTTP 422."""
+    if not isinstance(v, str) or not _ISO_DATE_RE.match(v):
+        raise ValueError("Tarih YYYY-AA-GG (ISO 8601) biçiminde olmalıdır.")
+    try:
+        dt_date.fromisoformat(v)
+    except ValueError as exc:
+        raise ValueError(f"Geçersiz takvim tarihi: {v}") from exc
+    return v
+
+
+IsoDate = Annotated[str, AfterValidator(validate_iso_date)]
+
+
+# ---------- 3.1 Auth & Admin (v2 Multi-User) ----------
+class AuthSetupAdminRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
+    display_name: str = Field(..., min_length=1, max_length=80)
+    password: str = Field(..., min_length=6, max_length=128)
+    invite_code: str | None = Field(default="KALORI2026", min_length=3, max_length=32)
+
+
+class AuthRegisterRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
+    display_name: str = Field(..., min_length=1, max_length=80)
+    password: str = Field(..., min_length=6, max_length=128)
+    invite_code: str = Field(..., min_length=1, max_length=32)
+
+
+class AuthLoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class AuthChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class AdminSettingsUpdate(BaseModel):
+    invite_code: str | None = Field(default=None, min_length=3, max_length=32)
+    daily_ai_limit: int | None = Field(default=None, ge=1, le=1000)
+
+
+class AdminResetPasswordRequest(BaseModel):
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+# ---------- 3.3 Health ----------
 class HealthResponse(BaseModel):
     status: str = "ok"
     db_ok: bool = True
+    db_engine: str = "sqlite"
     ai_provider: str = "ollama"
+    ai_ready: bool = False
+    active_model: str = "gemma3:4b"
     ollama_connected: bool = False
-    ollama_model: str = "qwen2.5:7b"
+    ollama_model: str = "gemma3:4b"
     available_models: list[str] = Field(default_factory=list)
     local_network_urls: list[str] = Field(default_factory=list)
+    cloud_mode: bool = False
 
 
 # ---------- 3.2 Profile ----------
@@ -92,6 +148,7 @@ class ProfileResponse(BaseModel):
     target_water_ml: int
     manual_macros: bool
     onboarding_completed: bool
+    deficit_warning: str | None = None
 
 
 # ---------- 3.3 Foods ----------
@@ -109,7 +166,7 @@ class FoodCreate(BaseModel):
     fiber_per_100g: float | None = Field(default=0.0, ge=0, le=100)
     sodium_mg_per_100g: float | None = Field(default=0.0, ge=0, le=50000)
     default_state: Literal["raw", "cooked"] | None = "raw"
-    cooked_weight_ratio: float | None = Field(default=1.0, gt=0.05, le=10.0)
+    cooked_weight_ratio: float | None = Field(default=1.0, gt=0.05, le=15.0)
     unit_name: str | None = "porsiyon"
     unit_grams: float | None = Field(default=100.0, gt=0, le=5000)
 
@@ -127,7 +184,7 @@ class FoodUpdate(BaseModel):
     fiber_per_100g: float | None = Field(default=None, ge=0, le=100)
     sodium_mg_per_100g: float | None = Field(default=None, ge=0, le=50000)
     default_state: Literal["raw", "cooked"] | None = None
-    cooked_weight_ratio: float | None = Field(default=None, gt=0.05, le=10.0)
+    cooked_weight_ratio: float | None = Field(default=None, gt=0.05, le=15.0)
     unit_name: str | None = None
     unit_grams: float | None = Field(default=None, gt=0, le=5000)
 
@@ -164,7 +221,7 @@ MealType = Literal[
 
 
 class NutritionEntryCreate(BaseModel):
-    date: str
+    date: IsoDate
     meal_type: str = "ogle"
     status: Literal["planned", "eaten"] = "eaten"
     food_id: int | None = None
@@ -186,19 +243,19 @@ class NutritionEntryPatch(BaseModel):
     status: Literal["planned", "eaten"] | None = None
     grams: float | None = Field(default=None, gt=0, le=10000)
     state: Literal["raw", "cooked"] | None = None
-    unit_count: float | None = None
+    unit_count: float | None = Field(default=None, gt=0, le=200)
     meal_type: str | None = None
     logged_at: str | None = None
     notes: str | None = None
 
 
 class CopyYesterdayRequest(BaseModel):
-    target_date: str
+    target_date: IsoDate
     as_status: Literal["planned", "eaten"] = "planned"
 
 
 class DailyMetricsUpdate(BaseModel):
-    date: str
+    date: IsoDate
     water_ml: int | None = Field(default=None, ge=0, le=20000)
     steps: int | None = Field(default=None, ge=0, le=100000)
     sleep_hours: float | None = Field(default=None, ge=0, le=24)
@@ -221,14 +278,14 @@ class TemplateCreate(BaseModel):
 
 
 class TemplateApplyRequest(BaseModel):
-    date: str
+    date: IsoDate
     status: Literal["planned", "eaten"] = "planned"
     meal_type: str | None = None
 
 
 # ---------- 3.5 What-If ----------
 class WhatIfSimulateRequest(BaseModel):
-    date: str
+    date: IsoDate
     food_id: int | None = None
     custom_name: str | None = None
     grams: float | None = Field(default=None, gt=0, le=5000)
@@ -253,7 +310,7 @@ class WhatIfExtraEntry(BaseModel):
     carbs_g: float | None = Field(default=None, ge=0)
     fat_g: float | None = Field(default=None, ge=0)
     sodium_mg: float | None = Field(default=None, ge=0)
-    notes: str = ""
+    notes: str | None = ""
 
 
 class WhatIfAdjustment(BaseModel):
@@ -262,14 +319,14 @@ class WhatIfAdjustment(BaseModel):
 
 
 class WhatIfApplyRequest(BaseModel):
-    date: str
+    date: IsoDate
     extra_entry: WhatIfExtraEntry
     adjustments: list[WhatIfAdjustment] = Field(default_factory=list)
 
 
 # ---------- 3.6 Weight ----------
 class WeightLogCreate(BaseModel):
-    date: str
+    date: IsoDate
     weight_kg: float = Field(..., gt=25, le=300)
     notes: str | None = ""
 
@@ -302,7 +359,7 @@ class CardioLogInput(BaseModel):
 
 
 class WorkoutCreate(BaseModel):
-    date: str
+    date: IsoDate
     start_time: str | None = "17:30"
     title: str = "Antrenman"
     duration_min: int = Field(default=60, ge=1, le=600)
@@ -343,6 +400,7 @@ class AISettingsUpdate(BaseModel):
     ollama_model: str | None = None
     api_base_url: str | None = None
     api_key: str | None = None
+    clear_api_key: bool | None = None
     api_model: str | None = None
     tone: Literal["samimi", "dengeli", "akademik"] | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=1.5)
@@ -356,6 +414,7 @@ class AITestConnectionRequest(BaseModel):
     ollama_model: str | None = None
     api_base_url: str | None = None
     api_key: str | None = None
+    clear_api_key: bool | None = None
     api_model: str | None = None
 
 

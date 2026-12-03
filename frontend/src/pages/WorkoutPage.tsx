@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  BookOpen,
   Bot,
   Calendar,
   Check,
@@ -28,18 +29,29 @@ import {
 } from 'recharts';
 import type {
   CardioLogInput,
+  ChatSource,
   Exercise,
   ExerciseHistoryResponse,
+  WorkoutAnalyzeResponse,
   WorkoutDetail,
   WorkoutSetInput,
   WorkoutSummary,
 } from '../types/api';
-import { api, getCurrentTimeStr, getTodayStr } from '../lib/api';
-import { fmtDateTr, fmtNum, fmtShortDate, fmtSigned } from '../lib/format';
+import { ApiError, api, getCurrentTimeStr, getTodayStr } from '../lib/api';
+import {
+  fmtDateTr,
+  fmtNum,
+  fmtShortDate,
+  fmtSigned,
+  getModelBadgeMeta,
+  normalizeTr,
+} from '../lib/format';
 import { MarkdownText } from '../components/MarkdownText';
+import { useModalBehavior } from '../lib/useModal';
 
 interface WorkoutPageProps {
   selectedDate: string;
+  onQuotaRefresh: () => void;
   onContinueInChat: (prompt: string, workoutId?: number) => void;
   onToast: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
@@ -47,20 +59,42 @@ interface WorkoutPageProps {
 interface DraftExerciseBlock {
   exercise: Exercise;
   sets: Array<{
-    weight_kg: number;
-    reps: number;
-    rpe: number | null;
+    weight_kg: string;
+    reps: string;
+    rpe: string;
     is_warmup: boolean;
     notes: string;
   }>;
 }
 
 const TITLE_PRESETS = ['Push A', 'Pull A', 'Legs A', 'Push B', 'Pull B', 'Upper', 'Lower', 'Full Body', 'Kardiyo'];
-const CARDIO_TYPES = ['Eğimli Yürüyüş (Incline)', 'Koşu Bandı', 'Kondisyon Bisikleti', 'Eliptik', 'StairMaster', 'Açık Hava Yürüyüş'];
-const MUSCLE_GROUPS = ['Göğüs', 'Sırt', 'Omuz', 'Bacak', 'Biceps', 'Triceps', 'Karın', 'Diğer'];
+const CARDIO_TYPES = [
+  'Eğimli Yürüyüş (Incline)',
+  'Koşu Bandı',
+  'Kondisyon Bisikleti',
+  'Eliptik',
+  'StairMaster',
+  'Açık Hava Yürüyüş',
+];
+const FALLBACK_MUSCLE_GROUPS = [
+  'Göğüs',
+  'Sırt',
+  'Omuz',
+  'Bacak',
+  'Biceps',
+  'Triceps',
+  'Karın & Core',
+  'Diğer',
+];
+
+function formatRagSource(s: string | ChatSource): string {
+  if (typeof s === 'string') return s;
+  return s.title || s.name || s.source || 'Bilimsel Kaynak';
+}
 
 export const WorkoutPage: React.FC<WorkoutPageProps> = ({
   selectedDate,
+  onQuotaRefresh,
   onContinueInChat,
   onToast,
 }) => {
@@ -73,10 +107,12 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
 
   // Selected Workout Detail
   const [selectedWorkoutId, setSelectedWorkoutId] = useState<number | null>(null);
+  const activeWorkoutIdRef = useRef<number | null>(null);
   const [detail, setDetail] = useState<WorkoutDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
-  const [aiAnalysis, setAiAnalysis] = useState<string | null>(null);
+  const [aiAnalysis, setAiAnalysis] = useState<WorkoutAnalyzeResponse | null>(null);
+  const [analyzeQuotaMsg, setAnalyzeQuotaMsg] = useState<string | null>(null);
 
   // Exercise Progress View
   const [progressExerciseId, setProgressExerciseId] = useState<number | null>(null);
@@ -95,7 +131,7 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
   const [cardioRows, setCardioRows] = useState<CardioLogInput[]>([]);
   const [savingWorkout, setSavingWorkout] = useState(false);
 
-  // Exercise picker modal/panel
+  // Exercise picker modal
   const [exPickerOpen, setExPickerOpen] = useState(false);
   const [exQuery, setExQuery] = useState('');
   const [exMuscle, setExMuscle] = useState('');
@@ -104,37 +140,40 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
   const [newExEquipment, setNewExEquipment] = useState('Barbell');
   const [creatingEx, setCreatingEx] = useState(false);
 
+  useModalBehavior(exPickerOpen, () => setExPickerOpen(false));
+
+  // No selectedWorkoutId/progressExerciseId in deps → clicking items NEVER reloads the whole list!
   const loadBaseData = useCallback(async () => {
     setLoadingList(true);
     try {
       const [wList, exList] = await Promise.all([api.getWorkouts(60), api.getExercises()]);
       setWorkouts(wList);
       setExercises(exList);
-      if (wList.length > 0 && !selectedWorkoutId) {
-        setSelectedWorkoutId(wList[0].id);
-      }
-      if (exList.length > 0 && !progressExerciseId) {
-        setProgressExerciseId(exList[0].id);
-      }
+      setSelectedWorkoutId((prev) => prev ?? (wList[0]?.id ?? null));
+      setProgressExerciseId((prev) => prev ?? (exList[0]?.id ?? null));
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Antrenman verileri yüklenemedi.');
     } finally {
       setLoadingList(false);
     }
-  }, [onToast, selectedWorkoutId, progressExerciseId]);
+  }, [onToast]);
 
   useEffect(() => {
     loadBaseData();
   }, [loadBaseData]);
 
   useEffect(() => {
+    activeWorkoutIdRef.current = selectedWorkoutId;
     if (!selectedWorkoutId) {
       setDetail(null);
+      setAiAnalysis(null);
       return;
     }
     let active = true;
     setLoadingDetail(true);
     setAiAnalysis(null);
+    setAnalyzeQuotaMsg(null);
+    setAnalyzing(false);
     api
       .getWorkout(selectedWorkoutId)
       .then((res) => {
@@ -171,15 +210,28 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
     };
   }, [view, progressExerciseId]);
 
+  // Dynamic muscle groups from backend exercises (guarantees "Karın & Core" exact match!)
+  const muscleGroups = useMemo(() => {
+    const set = new Set<string>();
+    exercises.forEach((ex) => {
+      if (ex.muscle_group) set.add(ex.muscle_group);
+    });
+    if (set.size === 0) {
+      FALLBACK_MUSCLE_GROUPS.forEach((g) => set.add(g));
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr'));
+  }, [exercises]);
+
   const filteredExercises = useMemo(() => {
-    const q = exQuery.trim().toLowerCase();
+    const qNorm = normalizeTr(exQuery.trim());
+    const mNorm = normalizeTr(exMuscle);
     return exercises.filter((ex) => {
       const matchQ =
-        !q ||
-        ex.name.toLowerCase().includes(q) ||
-        (ex.muscle_group || '').toLowerCase().includes(q) ||
-        (ex.equipment || '').toLowerCase().includes(q);
-      const matchM = !exMuscle || (ex.muscle_group || '').toLowerCase() === exMuscle.toLowerCase();
+        !qNorm ||
+        normalizeTr(ex.name).includes(qNorm) ||
+        normalizeTr(ex.muscle_group || '').includes(qNorm) ||
+        normalizeTr(ex.equipment || '').includes(qNorm);
+      const matchM = !mNorm || normalizeTr(ex.muscle_group || '') === mNorm;
       return matchQ && matchM;
     });
   }, [exercises, exQuery, exMuscle]);
@@ -190,9 +242,9 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
       {
         exercise: ex,
         sets: [
-          { weight_kg: 40, reps: 10, rpe: 8, is_warmup: false, notes: '' },
-          { weight_kg: 40, reps: 10, rpe: 8.5, is_warmup: false, notes: '' },
-          { weight_kg: 40, reps: 8, rpe: 9, is_warmup: false, notes: '' },
+          { weight_kg: '40', reps: '10', rpe: '8', is_warmup: false, notes: '' },
+          { weight_kg: '40', reps: '10', rpe: '8.5', is_warmup: false, notes: '' },
+          { weight_kg: '40', reps: '8', rpe: '9', is_warmup: false, notes: '' },
         ],
       },
     ]);
@@ -207,7 +259,7 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
       const created = await api.createExercise({
         name: newExName.trim(),
         muscle_group: newExMuscle,
-        equipment: newExEquipment.trim() || 'Diğer',
+        equipment: newExEquipment.trim() || 'Serbest Ağırlık',
       });
       setExercises((prev) => [created, ...prev]);
       addExerciseBlock(created);
@@ -242,9 +294,9 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
       prev.map((b, bi) => {
         if (bi !== blockIdx) return b;
         const last = b.sets[b.sets.length - 1] || {
-          weight_kg: 40,
-          reps: 10,
-          rpe: 8,
+          weight_kg: '40',
+          reps: '10',
+          rpe: '8',
           is_warmup: false,
           notes: '',
         };
@@ -287,13 +339,16 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
     const flatSets: WorkoutSetInput[] = [];
     blocks.forEach((b) => {
       b.sets.forEach((s, idx) => {
+        const wNum = parseFloat(s.weight_kg.replace(',', '.'));
+        const rNum = parseInt(s.reps, 10);
+        const rpeNum = s.rpe.trim() ? parseFloat(s.rpe.replace(',', '.')) : null;
         flatSets.push({
           exercise_id: b.exercise.id,
           exercise_name: b.exercise.name,
           set_number: idx + 1,
-          weight_kg: Math.max(0, Number(s.weight_kg) || 0),
-          reps: Math.max(1, Math.round(Number(s.reps) || 1)),
-          rpe: s.rpe,
+          weight_kg: Number.isFinite(wNum) && wNum >= 0 ? wNum : 0,
+          reps: Number.isFinite(rNum) && rNum >= 1 ? rNum : 1,
+          rpe: rpeNum !== null && Number.isFinite(rpeNum) ? Math.min(10, Math.max(1, rpeNum)) : null,
           is_warmup: s.is_warmup,
           notes: s.notes.trim(),
         });
@@ -340,16 +395,33 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
     }
   };
 
+  // Active workout_id guard prevents stale report overwriting when switching workouts mid-analysis!
   const handleAnalyzeWorkout = async () => {
     if (!detail) return;
+    const targetId = detail.id;
     setAnalyzing(true);
+    setAnalyzeQuotaMsg(null);
     try {
-      const res = await api.analyzeWorkout(detail.id);
-      setAiAnalysis(res.analysis || res.content || 'Analiz tamamlandı.');
+      const res = await api.analyzeWorkout(targetId);
+      if (activeWorkoutIdRef.current !== targetId) return;
+      setAiAnalysis(res);
+      onQuotaRefresh();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'AI fizyolojik analiz başarısız.');
+      if (activeWorkoutIdRef.current !== targetId) return;
+      if (err instanceof ApiError && err.status === 429) {
+        const msg =
+          err.detail ||
+          'Günlük AI analiz limitine ulaştın. Yarın kotan otomatik yenilenecek — antrenman ve set takibin sınırsız devam eder.';
+        setAnalyzeQuotaMsg(msg);
+        onQuotaRefresh();
+        onToast('info', msg);
+      } else {
+        onToast('error', err instanceof Error ? err.message : 'AI fizyolojik analiz başarısız.');
+      }
     } finally {
-      setAnalyzing(false);
+      if (activeWorkoutIdRef.current === targetId) {
+        setAnalyzing(false);
+      }
     }
   };
 
@@ -406,6 +478,8 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
     );
   };
 
+  const analysisBadge = aiAnalysis?.model_used ? getModelBadgeMeta(aiAnalysis.model_used) : null;
+
   return (
     <div className="space-y-5">
       {/* Top Bar */}
@@ -416,7 +490,8 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
             Antrenman & Ağırlık Takibi
           </h1>
           <p className="text-xs text-zinc-400">
-            Set-set progresif yükleme, 1-2 haftalık fark rozetleri, antrenman öncesi yakıt ve AI fizyoloji analizi
+            Set-set progresif yükleme, 1-2 haftalık fark rozetleri, antrenman öncesi yakıt ve AI
+            fizyoloji analizi
           </p>
         </div>
 
@@ -424,7 +499,9 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
           <button
             onClick={() => setView('history')}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-              view === 'history' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
+              view === 'history'
+                ? 'bg-emerald-500 text-zinc-950'
+                : 'text-zinc-400 hover:text-zinc-100'
             }`}
           >
             Geçmiş ({workouts.length})
@@ -441,7 +518,9 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
           <button
             onClick={() => setView('progress')}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-              view === 'progress' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
+              view === 'progress'
+                ? 'bg-emerald-500 text-zinc-950'
+                : 'text-zinc-400 hover:text-zinc-100'
             }`}
           >
             1RM Grafik
@@ -577,7 +656,7 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                 className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold flex items-center gap-1.5"
               >
                 <Plus className="w-4 h-4" />
-                Egzersiz Ekle (55+)
+                Egzersiz Ekle ({exercises.length || 67}+)
               </button>
             </div>
 
@@ -594,7 +673,10 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
               </div>
             ) : (
               blocks.map((block, bIdx) => (
-                <div key={`${block.exercise.id}-${bIdx}`} className="card-athletic rounded-2xl p-4 space-y-3">
+                <div
+                  key={`${block.exercise.id}-${bIdx}`}
+                  className="card-athletic rounded-2xl p-4 space-y-3"
+                >
                   <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
                     <div>
                       <h3 className="text-sm font-extrabold text-zinc-50">{block.exercise.name}</h3>
@@ -612,117 +694,119 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                   </div>
 
                   <div className="space-y-2">
-                    {block.sets.map((s, sIdx) => (
-                      <div
-                        key={sIdx}
-                        className={`rounded-xl p-2.5 border space-y-2 ${
-                          s.is_warmup
-                            ? 'bg-amber-500/8 border-amber-500/25'
-                            : 'bg-zinc-950/70 border-zinc-800/80'
-                        }`}
-                      >
-                        <div className="grid grid-cols-12 gap-2 items-center">
-                          <div className="col-span-2 sm:col-span-1 flex items-center gap-1">
-                            <span className="text-xs font-extrabold text-zinc-400 tabular-nums">
-                              #{sIdx + 1}
-                            </span>
+                    {block.sets.map((s, sIdx) => {
+                      const currentW = parseFloat(s.weight_kg.replace(',', '.')) || 0;
+                      return (
+                        <div
+                          key={sIdx}
+                          className={`rounded-xl p-2.5 border space-y-2 ${
+                            s.is_warmup
+                              ? 'bg-amber-500/8 border-amber-500/25'
+                              : 'bg-zinc-950/70 border-zinc-800/80'
+                          }`}
+                        >
+                          <div className="grid grid-cols-12 gap-2 items-center">
+                            <div className="col-span-2 sm:col-span-1 flex items-center gap-1">
+                              <span className="text-xs font-extrabold text-zinc-400 tabular-nums">
+                                #{sIdx + 1}
+                              </span>
+                            </div>
+
+                            <div className="col-span-5 sm:col-span-3">
+                              <label className="text-[10px] text-zinc-500 block">Ağırlık (kg)</label>
+                              <input
+                                type="number"
+                                step="0.25"
+                                min={0}
+                                inputMode="decimal"
+                                value={s.weight_kg}
+                                onChange={(e) =>
+                                  updateSet(bIdx, sIdx, { weight_kg: e.target.value })
+                                }
+                                className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-sm font-extrabold text-emerald-300 tabular-nums"
+                              />
+                            </div>
+
+                            <div className="col-span-3 sm:col-span-2">
+                              <label className="text-[10px] text-zinc-500 block">Tekrar</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                inputMode="numeric"
+                                value={s.reps}
+                                onChange={(e) => updateSet(bIdx, sIdx, { reps: e.target.value })}
+                                className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-sm font-extrabold text-zinc-100 tabular-nums"
+                              />
+                            </div>
+
+                            <div className="col-span-2 sm:col-span-2">
+                              <label className="text-[10px] text-zinc-500 block">RPE</label>
+                              <input
+                                type="number"
+                                step="0.5"
+                                min={5}
+                                max={10}
+                                inputMode="decimal"
+                                placeholder="8.5"
+                                value={s.rpe}
+                                onChange={(e) => updateSet(bIdx, sIdx, { rpe: e.target.value })}
+                                className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1.5 text-xs text-zinc-200 tabular-nums"
+                              />
+                            </div>
+
+                            <div className="col-span-12 sm:col-span-4 flex items-center justify-between sm:justify-end gap-1.5 pt-1 sm:pt-4">
+                              <button
+                                type="button"
+                                onClick={() => updateSet(bIdx, sIdx, { is_warmup: !s.is_warmup })}
+                                className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
+                                  s.is_warmup
+                                    ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                                    : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                                }`}
+                              >
+                                Isınma
+                              </button>
+                              <input
+                                type="text"
+                                placeholder="Set notu"
+                                value={s.notes}
+                                onChange={(e) => updateSet(bIdx, sIdx, { notes: e.target.value })}
+                                className="flex-1 sm:w-24 rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1 text-xs text-zinc-200"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => removeSetFromBlock(bIdx, sIdx)}
+                                className="p-1 text-zinc-500 hover:text-rose-400"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
-                          <div className="col-span-5 sm:col-span-3">
-                            <label className="text-[10px] text-zinc-500 block">Ağırlık (kg)</label>
-                            <input
-                              type="number"
-                              step="0.25"
-                              min={0}
-                              value={s.weight_kg}
-                              onChange={(e) =>
-                                updateSet(bIdx, sIdx, { weight_kg: Math.max(0, Number(e.target.value)) })
-                              }
-                              className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-sm font-extrabold text-emerald-300 tabular-nums"
-                            />
-                          </div>
-
-                          <div className="col-span-3 sm:col-span-2">
-                            <label className="text-[10px] text-zinc-500 block">Tekrar</label>
-                            <input
-                              type="number"
-                              min={1}
-                              max={100}
-                              value={s.reps}
-                              onChange={(e) =>
-                                updateSet(bIdx, sIdx, { reps: Math.max(1, Number(e.target.value)) })
-                              }
-                              className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-sm font-extrabold text-zinc-100 tabular-nums"
-                            />
-                          </div>
-
-                          <div className="col-span-2 sm:col-span-2">
-                            <label className="text-[10px] text-zinc-500 block">RPE</label>
-                            <input
-                              type="number"
-                              step="0.5"
-                              min={5}
-                              max={10}
-                              placeholder="8.5"
-                              value={s.rpe ?? ''}
-                              onChange={(e) =>
-                                updateSet(bIdx, sIdx, {
-                                  rpe: e.target.value ? Number(e.target.value) : null,
-                                })
-                              }
-                              className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1.5 text-xs text-zinc-200 tabular-nums"
-                            />
-                          </div>
-
-                          <div className="col-span-12 sm:col-span-4 flex items-center justify-between sm:justify-end gap-1.5 pt-1 sm:pt-4">
-                            <button
-                              type="button"
-                              onClick={() => updateSet(bIdx, sIdx, { is_warmup: !s.is_warmup })}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
-                                s.is_warmup
-                                  ? 'bg-amber-400 text-zinc-950 border-amber-300'
-                                  : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-                              }`}
-                            >
-                              Isınma
-                            </button>
-                            <input
-                              type="text"
-                              placeholder="Set notu"
-                              value={s.notes}
-                              onChange={(e) => updateSet(bIdx, sIdx, { notes: e.target.value })}
-                              className="flex-1 sm:w-24 rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1 text-xs text-zinc-200"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => removeSetFromBlock(bIdx, sIdx)}
-                              className="p-1 text-zinc-500 hover:text-rose-400"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
+                          {/* Micro-plate steppers (0.5 / 1.25 / 2.5 kg) */}
+                          <div className="flex items-center gap-1 flex-wrap pl-1">
+                            <span className="text-[10px] text-zinc-500 mr-1">Hızlı kg:</span>
+                            {[-2.5, -1.25, +0.5, +1.25, +2.5].map((delta) => (
+                              <button
+                                key={delta}
+                                type="button"
+                                onClick={() =>
+                                  updateSet(bIdx, sIdx, {
+                                    weight_kg: String(
+                                      Math.max(0, Math.round((currentW + delta) * 100) / 100)
+                                    ),
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[10px] font-bold tabular-nums text-zinc-300"
+                              >
+                                {delta > 0 ? `+${delta}` : delta}
+                              </button>
+                            ))}
                           </div>
                         </div>
-
-                        {/* Micro-plate steppers (0.5 / 1.25 / 2.5 kg) */}
-                        <div className="flex items-center gap-1 flex-wrap pl-1">
-                          <span className="text-[10px] text-zinc-500 mr-1">Hızlı kg:</span>
-                          {[-2.5, -1.25, +0.5, +1.25, +2.5].map((delta) => (
-                            <button
-                              key={delta}
-                              type="button"
-                              onClick={() =>
-                                updateSet(bIdx, sIdx, {
-                                  weight_kg: Math.max(0, Math.round((s.weight_kg + delta) * 100) / 100),
-                                })
-                              }
-                              className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[10px] font-bold tabular-nums text-zinc-300"
-                            >
-                              {delta > 0 ? `+${delta}` : delta}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <button
@@ -753,13 +837,18 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
             </div>
 
             {cardioRows.map((c, idx) => (
-              <div key={idx} className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-3 space-y-2.5">
+              <div
+                key={idx}
+                className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-3 space-y-2.5"
+              >
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                   <select
                     value={c.cardio_type}
                     onChange={(e) =>
                       setCardioRows((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, cardio_type: e.target.value } : row))
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, cardio_type: e.target.value } : row
+                        )
                       )
                     }
                     className="sm:col-span-2 rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
@@ -797,7 +886,10 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                         setCardioRows((prev) =>
                           prev.map((row, i) =>
                             i === idx
-                              ? { ...row, distance_km: e.target.value ? Number(e.target.value) : null }
+                              ? {
+                                  ...row,
+                                  distance_km: e.target.value ? Number(e.target.value) : null,
+                                }
                               : row
                           )
                         )
@@ -815,7 +907,9 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                       checked={c.fasted}
                       onChange={(e) =>
                         setCardioRows((prev) =>
-                          prev.map((row, i) => (i === idx ? { ...row, fasted: e.target.checked } : row))
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, fasted: e.target.checked } : row
+                          )
                         )
                       }
                       className="w-4 h-4 accent-amber-400 rounded"
@@ -832,7 +926,10 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                         setCardioRows((prev) =>
                           prev.map((row, i) =>
                             i === idx
-                              ? { ...row, kcal_est: e.target.value ? Number(e.target.value) : null }
+                              ? {
+                                  ...row,
+                                  kcal_est: e.target.value ? Number(e.target.value) : null,
+                                }
                               : row
                           )
                         )
@@ -857,7 +954,11 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
             disabled={savingWorkout}
             className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-extrabold text-sm flex items-center justify-center gap-2"
           >
-            {savingWorkout ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+            {savingWorkout ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Check className="w-4 h-4" />
+            )}
             {savingWorkout ? 'Kaydediliyor...' : 'Antrenmanı Kaydet & Karşılaştır'}
           </button>
         </form>
@@ -1017,12 +1118,42 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                       )}
                     </button>
 
+                    {analyzeQuotaMsg && (
+                      <div className="rounded-xl bg-amber-500/12 border border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-200">
+                        ⚠️ {analyzeQuotaMsg}
+                      </div>
+                    )}
+
                     {aiAnalysis && (
                       <div className="rounded-2xl bg-zinc-950/90 border border-emerald-500/35 p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                            <Bot className="w-4 h-4" /> AI Fizyoloji Raporu
-                          </span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                              <Bot className="w-4 h-4" /> AI Fizyoloji Raporu
+                            </span>
+                            {analysisBadge && (
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  analysisBadge.tone === 'ollama'
+                                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                    : analysisBadge.tone === 'cloud'
+                                    ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
+                                    : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    analysisBadge.tone === 'ollama'
+                                      ? 'bg-emerald-400'
+                                      : analysisBadge.tone === 'cloud'
+                                      ? 'bg-cyan-400'
+                                      : 'bg-amber-400'
+                                  }`}
+                                />
+                                {analysisBadge.label}
+                              </span>
+                            )}
+                          </div>
                           <button
                             onClick={() =>
                               onContinueInChat(
@@ -1035,7 +1166,27 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                             Sohbette Devam Et →
                           </button>
                         </div>
-                        <MarkdownText text={aiAnalysis} />
+
+                        {aiAnalysis.fallback_reason && (
+                          <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-200">
+                            ⚠️ Canlı LLM yerine çevrimdışı analiz kullanıldı: {aiAnalysis.fallback_reason}
+                          </div>
+                        )}
+
+                        <MarkdownText text={aiAnalysis.analysis || aiAnalysis.content || ''} />
+
+                        {aiAnalysis.rag_sources && aiAnalysis.rag_sources.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1 border-t border-zinc-800/70">
+                            {aiAnalysis.rag_sources.map((src, i) => (
+                              <span
+                                key={i}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/25 text-[10px] font-semibold text-emerald-300"
+                              >
+                                <BookOpen className="w-2.5 h-2.5" /> RAG: {formatRagSource(src)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1046,7 +1197,10 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                   {detailGroupedSets.map((group) => {
                     const comp = detail.comparisons?.find((c) => c.exercise_id === group.exercise_id);
                     return (
-                      <div key={group.exercise_id} className="card-athletic rounded-2xl p-4 space-y-3">
+                      <div
+                        key={group.exercise_id}
+                        className="card-athletic rounded-2xl p-4 space-y-3"
+                      >
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div>
                             <h3 className="text-sm font-extrabold text-zinc-100">{group.name}</h3>
@@ -1076,7 +1230,10 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                             </thead>
                             <tbody className="divide-y divide-zinc-800/50 tabular-nums">
                               {group.sets.map((s, idx) => (
-                                <tr key={idx} className={s.is_warmup ? 'text-amber-300/80' : 'text-zinc-200'}>
+                                <tr
+                                  key={idx}
+                                  className={s.is_warmup ? 'text-amber-300/80' : 'text-zinc-200'}
+                                >
                                   <td className="py-2 pr-2 font-bold">
                                     {s.is_warmup ? 'Isınma' : `#${s.set_number}`}
                                   </td>
@@ -1183,7 +1340,11 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                 <div className="card-athletic rounded-2xl p-4">
                   <p className="text-[11px] text-zinc-400">Son Top Set</p>
                   <p className="text-2xl font-extrabold text-cyan-300 tabular-nums mt-1">
-                    {fmtNum(exerciseHistory.history[exerciseHistory.history.length - 1]?.top_weight_kg, 1)} kg
+                    {fmtNum(
+                      exerciseHistory.history[exerciseHistory.history.length - 1]?.top_weight_kg,
+                      1
+                    )}{' '}
+                    kg
                   </p>
                 </div>
               </div>
@@ -1248,8 +1409,12 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                         <span className="text-zinc-400 ml-2">{h.sets_text}</span>
                       </div>
                       <div className="flex items-center gap-3 tabular-nums">
-                        <span className="text-cyan-300 font-bold">Maks {fmtNum(h.top_weight_kg, 1)}kg</span>
-                        <span className="text-emerald-300 font-bold">1RM {fmtNum(h.best_est_1rm, 1)}kg</span>
+                        <span className="text-cyan-300 font-bold">
+                          Maks {fmtNum(h.top_weight_kg, 1)}kg
+                        </span>
+                        <span className="text-emerald-300 font-bold">
+                          1RM {fmtNum(h.best_est_1rm, 1)}kg
+                        </span>
                         <span className="text-zinc-400">Hacim {fmtNum(Math.round(h.total_volume))}</span>
                       </div>
                     </div>
@@ -1258,8 +1423,8 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
             </>
           ) : (
             <div className="card-athletic rounded-2xl p-8 text-center text-zinc-400 text-sm">
-              Bu hareket için henüz geçmiş set verisi bulunmuyor. Antrenman kaydettikçe burada 1RM ve
-              ağırlık trendin oluşacak.
+              Bu hareket için henüz geçmiş set verisi bulunmuyor. Antrenman kaydettikçe burada 1RM
+              ve ağırlık trendin oluşacak.
             </div>
           )}
         </div>
@@ -1268,8 +1433,11 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
       {/* Exercise Picker Modal */}
       {exPickerOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={() => setExPickerOpen(false)} />
-          <div className="relative w-full sm:max-w-xl bg-[#121216] border border-zinc-800 rounded-t-3xl sm:rounded-2xl p-5 safe-bottom max-h-[90vh] flex flex-col gap-3 shadow-2xl">
+          <div
+            className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+            onClick={() => setExPickerOpen(false)}
+          />
+          <div className="relative w-full sm:max-w-xl bg-[#121216] border border-zinc-800 rounded-t-3xl sm:rounded-2xl p-5 safe-bottom max-h-[92dvh] flex flex-col gap-3 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-zinc-50">Egzersiz Seç veya Oluştur</h3>
               <button
@@ -1287,7 +1455,7 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                   type="text"
                   value={exQuery}
                   onChange={(e) => setExQuery(e.target.value)}
-                  placeholder="Bench Press, Squat, Lat Pulldown..."
+                  placeholder="Bench Press, Squat, Lat Pulldown, gogus, sirt, karin..."
                   className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-zinc-100"
                 />
               </div>
@@ -1297,7 +1465,7 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                 className="rounded-xl bg-zinc-950 border border-zinc-800 px-2.5 py-2 text-xs text-zinc-200"
               >
                 <option value="">Tüm Kaslar</option>
-                {MUSCLE_GROUPS.map((m) => (
+                {muscleGroups.map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
@@ -1305,29 +1473,38 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
               </select>
             </div>
 
-            <div className="overflow-y-auto space-y-1.5 max-h-64 pr-1">
-              {filteredExercises.map((ex) => (
-                <button
-                  key={ex.id}
-                  type="button"
-                  onClick={() => addExerciseBlock(ex)}
-                  className="w-full flex items-center justify-between p-3 rounded-xl bg-zinc-900/90 hover:bg-emerald-500/15 border border-zinc-800 hover:border-emerald-500/40 text-left transition-colors"
-                >
-                  <div>
-                    <p className="text-sm font-bold text-zinc-100">{ex.name}</p>
-                    <p className="text-[11px] text-zinc-400">
-                      {ex.muscle_group} • {ex.equipment}
-                    </p>
-                  </div>
-                  <Plus className="w-4 h-4 text-emerald-400 shrink-0" />
-                </button>
-              ))}
+            <div className="overflow-y-auto space-y-1.5 max-h-60 pr-1">
+              {filteredExercises.length === 0 ? (
+                <p className="text-xs text-zinc-400 text-center py-6">
+                  Eşleşen hareket bulunamadı. Aşağıdan kendi hareketini ekleyebilirsin.
+                </p>
+              ) : (
+                filteredExercises.map((ex) => (
+                  <button
+                    key={ex.id}
+                    type="button"
+                    onClick={() => addExerciseBlock(ex)}
+                    className="w-full flex items-center justify-between p-3 rounded-xl bg-zinc-900/90 hover:bg-emerald-500/15 border border-zinc-800 hover:border-emerald-500/40 text-left transition-colors"
+                  >
+                    <div>
+                      <p className="text-sm font-bold text-zinc-100">{ex.name}</p>
+                      <p className="text-[11px] text-zinc-400">
+                        {ex.muscle_group} • {ex.equipment}
+                      </p>
+                    </div>
+                    <Plus className="w-4 h-4 text-emerald-400 shrink-0" />
+                  </button>
+                ))
+              )}
             </div>
 
-            {/* Inline Create Custom Exercise */}
-            <form onSubmit={handleCreateCustomExercise} className="pt-3 border-t border-zinc-800 space-y-2">
+            {/* Inline Create Custom Exercise (with Equipment field!) */}
+            <form
+              onSubmit={handleCreateCustomExercise}
+              className="pt-3 border-t border-zinc-800 space-y-2"
+            >
               <p className="text-xs font-bold text-zinc-400">Listede Yoksa Özel Hareket Oluştur</p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                 <input
                   type="text"
                   placeholder="Hareket adı"
@@ -1340,18 +1517,25 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                   onChange={(e) => setNewExMuscle(e.target.value)}
                   className="rounded-xl bg-zinc-950 border border-zinc-800 px-2.5 py-2 text-xs text-zinc-100"
                 >
-                  {MUSCLE_GROUPS.map((m) => (
+                  {muscleGroups.map((m) => (
                     <option key={m} value={m}>
                       {m}
                     </option>
                   ))}
                 </select>
+                <input
+                  type="text"
+                  placeholder="Ekipman (Dumbbell/Makine)"
+                  value={newExEquipment}
+                  onChange={(e) => setNewExEquipment(e.target.value)}
+                  className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
+                />
                 <button
                   type="submit"
                   disabled={creatingEx || !newExName.trim()}
                   className="rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-bold text-xs py-2"
                 >
-                  {creatingEx ? 'Ekleniyor...' : '+ Oluştur ve Ekle'}
+                  {creatingEx ? 'Ekleniyor...' : '+ Oluştur'}
                 </button>
               </div>
             </form>

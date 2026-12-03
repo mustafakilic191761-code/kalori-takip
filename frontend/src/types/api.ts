@@ -1,11 +1,65 @@
 export interface HealthResponse {
   status: string;
   db_ok: boolean;
+  db_engine?: 'sqlite' | 'postgres' | string;
+  cloud_mode?: boolean;
   ai_provider: string;
   ollama_connected: boolean;
   ollama_model: string;
+  active_model?: string;
+  ai_ready?: boolean;
   available_models: string[];
   local_network_urls: string[];
+}
+
+// ---------- Auth & Multi-User ----------
+export interface AuthStatusResponse {
+  multi_user: boolean;
+  user_count: number;
+  needs_admin_setup: boolean;
+  existing_admin_username?: string | null;
+  invite_required: boolean;
+  cloud_mode?: boolean;
+  ai_provider?: string;
+}
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  display_name: string;
+  is_admin: boolean;
+  daily_ai_used: number;
+  daily_ai_limit: number | null;
+}
+
+export interface AuthTokenResponse {
+  token: string;
+  user: AuthUser;
+}
+
+export interface AdminUserStats {
+  id: number;
+  username: string;
+  display_name: string;
+  is_admin: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  food_logs_count: number;
+  workouts_count: number;
+  weight_logs_count: number;
+  chat_messages_today: number;
+}
+
+export interface AdminOverviewResponse {
+  invite_code: string;
+  daily_ai_limit: number;
+  total_users: number;
+  users: AdminUserStats[];
+}
+
+export interface AdminSettingsResponse {
+  invite_code: string;
+  daily_ai_limit: number;
 }
 
 export interface Profile {
@@ -33,6 +87,7 @@ export interface Profile {
   target_water_ml: number;
   manual_macros: boolean;
   onboarding_completed: boolean;
+  deficit_warning?: string | null;
 }
 
 export type ProfileUpdateInput = Partial<Omit<Profile, 'id'>>;
@@ -142,6 +197,7 @@ export interface NutritionDayResponse {
   totals_planned: MacroTotals;
   totals_all: MacroTotals;
   remaining: MacroTotals;
+  remaining_all?: MacroTotals;
   entries: NutritionEntry[];
   metrics: DailyMetrics;
 }
@@ -155,7 +211,7 @@ export interface NutritionEntryCreate {
   state: FoodState;
   unit_count?: number | null;
   logged_at?: string | null;
-  notes?: string | null;
+  notes?: string;
 }
 
 export interface NutritionEntryPatch {
@@ -230,6 +286,8 @@ export interface WhatIfSimulateResponse {
     explanation: string;
   };
   ai_commentary: string;
+  model_used?: string | null;
+  fallback_reason?: string | null;
 }
 
 export interface WhatIfApplyRequest {
@@ -310,7 +368,7 @@ export interface WorkoutSetInput {
   reps: number;
   rpe?: number | null;
   is_warmup: boolean;
-  notes?: string | null;
+  notes?: string;
 }
 
 export interface WorkoutSet extends WorkoutSetInput {
@@ -324,7 +382,7 @@ export interface CardioLogInput {
   fasted: boolean;
   distance_km?: number | null;
   kcal_est?: number | null;
-  notes?: string | null;
+  notes?: string;
 }
 
 export interface CardioLog extends CardioLogInput {
@@ -403,7 +461,7 @@ export interface WorkoutCreateInput {
   duration_min: number;
   energy_score: number;
   sleep_hours?: number | null;
-  notes?: string | null;
+  notes?: string;
   sets: WorkoutSetInput[];
   cardio: CardioLogInput[];
 }
@@ -429,7 +487,9 @@ export interface WorkoutAnalyzeResponse {
   workout_id?: number;
   analysis?: string;
   content?: string;
-  model_used?: string;
+  model_used?: string | null;
+  fallback_reason?: string | null;
+  rag_sources?: Array<string | ChatSource>;
   pre_workout_nutrition?: PreWorkoutNutrition;
 }
 
@@ -496,6 +556,8 @@ export interface ChatMessage {
   content: string;
   created_at: string;
   model_used?: string | null;
+  fallback_reason?: string | null;
+  web_search_error?: string | null;
   rag_sources?: Array<string | ChatSource>;
   coach_refs?: Array<string | ChatSource>;
   web_sources?: Array<string | ChatSource>;
@@ -531,11 +593,21 @@ export interface AiSettings {
   ollama_model: string;
   api_base_url: string;
   api_key: string;
+  api_key_masked?: string;
+  has_api_key?: boolean;
+  has_db_api_key?: boolean;
+  clear_api_key?: boolean;
   api_model: string;
   tone: 'samimi' | 'dengeli' | 'akademik' | string;
   temperature?: number;
   enable_auto_web_search: boolean;
   coach_persona_notes?: string;
+  env_gemini_configured?: boolean;
+  is_admin?: boolean;
+  active_model?: string;
+  ai_ready?: boolean;
+  daily_ai_used?: number;
+  daily_ai_limit?: number | null;
 }
 
 export interface AiTestConnectionResponse {
@@ -545,4 +617,5 @@ export interface AiTestConnectionResponse {
   message?: string;
   latency_ms?: number;
   reply_preview?: string;
+  available_models?: string[];
 }

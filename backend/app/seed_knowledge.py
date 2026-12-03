@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import sqlite3
+from typing import Any
 
 from app.utils import normalize_tr
 
@@ -181,12 +181,12 @@ KNOWLEDGE_DOCS: list[tuple[str, str, str, str, str, str, str]] = [
     ),
     (
         "kreatin-ve-su-tutumu",
-        "Kreatin Monohidrat ve Hücre İçi Su Tutumu Gerçeği",
+        "Kreatin Monohidrat, Hücre İçi Su Tutumu ve Saç Dökülmesi (DHT) Gerçeği",
         "Supplement",
-        "kreatin su tutumu odem definasyon 5 gram kas ici su tarti",
-        "Kreatin deri altında ödem yapmaz; kas hücresinin İÇİNE su çekerek kasları daha dolgun gösterir ve definasyonda güç kaybını belirgin biçimde önler.",
-        "Definasyon yapan birçok sporcu 'su tutar, beni sulu gösterir' endişesiyle kreatini keser — oysa bu tam tersi bir hatadır. Kreatin monohidrat (günlük 3–5 g, yükleme fazı gerekmez) kas içi fosfokreatin depolarını artırarak ağır setlerde ekstra 1–2 tekrar gücü sağlar. İlk 1–2 haftada tartıda görülen +0.5 ila +1.5 kg artış tamamen intraselüler (kas hücresi içi) sudur; deri altı ödemi artırmaz, aksine kasların daha sert ve dolgun görünmesine yardımcı olur. Definasyonda kreatini kesmek kas içi su kaybıyla tartıda sahte bir düşüş yaratırken gerçek performansınızı ve kas koruma sinyalinizi zayıflatır.",
-        "Kreider RB et al., ISSN Position Stand: Creatine (2017); Antonio J et al., JISSN (2021)",
+        "kreatin su tutumu odem definasyon 5 gram kas ici su tarti sac dokulmesi dht 2025",
+        "Kreatin deri altında ödem yapmaz; kas hücresinin İÇİNE su çekerek kasları dolgun gösterir, güç kaybını önler ve 2025 tarihli 12 haftalık RCT dahil klinik kanıtlar kreatinin DHT artışı veya saç dökülmesine yol açmadığını gösterir.",
+        "Definasyon yapan birçok sporcu 'su tutar, beni sulu gösterir' veya 'saç döker' endişesiyle kreatini keser — oysa bu bilimsel olarak yanlıştır. Kreatin monohidrat (günlük 3–5 g, yükleme fazı gerekmez) kas içi fosfokreatin depolarını artırarak ağır setlerde ekstra 1–2 tekrar gücü sağlar. İlk 1–2 haftada tartıda görülen +0.5 ila +1.5 kg artış tamamen intraselüler (kas hücresi içi) sudur; deri altı ödemi artırmaz, aksine kasların daha sert ve dolgun görünmesine yardımcı olur. Saç dökülmesi konusunda ise 2009'daki küçük bir ragbi çalışmasından türeyen korku, 2025 yılında yayımlanan 12 haftalık randomize kontrollü klinik çalışma (Lak vd., JISSN 2025) ile doğrudan test edilmiştir: günde 5 g kreatin alan sağlıklı direnç sporcularında plaseboya kıyasla DHT düzeylerinde, testosteron/DHT oranında veya foliküler saç yoğunluğu/dökülmesinde hiçbir anlamlı artış saptanmamıştır.",
+        "Kreider RB et al., ISSN Position Stand: Creatine (2017); Antonio J et al., JISSN (2021); Lak M et al., JISSN (2025) 12-week Creatine & Hair Loss RCT",
     ),
     (
         "kafein-performans-ve-uyku",
@@ -398,8 +398,22 @@ KNOWLEDGE_DOCS: list[tuple[str, str, str, str, str, str, str]] = [
 ]
 
 
-def seed_knowledge(conn: sqlite3.Connection) -> int:
-    """Idempotently seed 40+ Turkish human physiology & nutrition RAG articles into SQLite + FTS5."""
+def seed_knowledge(conn: Any) -> int:
+    """Idempotently seed 43+ Turkish human physiology & nutrition RAG articles (SQLite & Postgres)."""
+    # Keep updated 2025 creatine + hair loss RCT card synchronized on existing DBs
+    for slug, title, category, tags, summary, content, source_ref in KNOWLEDGE_DOCS:
+        if slug == "kreatin-ve-su-tutumu":
+            search_norm = normalize_tr(f"{title} {category} {tags} {summary} {content}")
+            conn.execute(
+                """
+                UPDATE knowledge_docs
+                SET title = ?, tags = ?, summary = ?, content = ?, source_ref = ?, search_norm = ?
+                WHERE slug = ?
+                """,
+                (title, tags, summary, content, source_ref, search_norm, slug),
+            )
+            break
+
     existing_count = conn.execute("SELECT COUNT(*) FROM knowledge_docs").fetchone()[0]
     if existing_count >= len(KNOWLEDGE_DOCS):
         return existing_count
@@ -407,19 +421,20 @@ def seed_knowledge(conn: sqlite3.Connection) -> int:
     existing_slugs = {
         row["slug"] for row in conn.execute("SELECT slug FROM knowledge_docs").fetchall()
     }
-    inserted = 0
+    batch: list[tuple] = []
     for slug, title, category, tags, summary, content, source_ref in KNOWLEDGE_DOCS:
         if slug in existing_slugs:
             continue
         search_norm = normalize_tr(f"{title} {category} {tags} {summary} {content}")
-        conn.execute(
+        batch.append((slug, title, category, tags, summary, content, source_ref, search_norm))
+    if batch:
+        conn.executemany(
             """
             INSERT INTO knowledge_docs (
                 slug, title, category, tags, summary, content, source_ref, search_norm
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (slug, title, category, tags, summary, content, source_ref, search_norm),
+            batch,
         )
-        inserted += 1
 
-    return existing_count + inserted
+    return existing_count + len(batch)

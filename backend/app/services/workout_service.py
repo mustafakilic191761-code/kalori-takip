@@ -1,8 +1,8 @@
-"""Detailed workout, set/rep/RPE tracking, Epley 1RM, 1w/2w comparisons & pre-workout fuel."""
+"""Per-user detailed workout, set/rep/RPE tracking, Epley 1RM, 1w/2w comparisons & pre-workout fuel."""
 
 from __future__ import annotations
 
-import sqlite3
+import re
 from datetime import date, timedelta
 from typing import Any
 
@@ -23,9 +23,16 @@ def epley_1rm(weight_kg: float, reps: int) -> float:
 
 
 def list_exercises(
-    conn: sqlite3.Connection, q: str = "", muscle_group: str = ""
+    conn: Any, user_id: int, q: str = "", muscle_group: str = ""
 ) -> list[dict[str, Any]]:
-    rows = conn.execute("SELECT * FROM exercises ORDER BY muscle_group ASC, name ASC").fetchall()
+    rows = conn.execute(
+        """
+        SELECT * FROM exercises
+        WHERE user_id IS NULL OR user_id = ?
+        ORDER BY muscle_group ASC, name ASC
+        """,
+        (user_id,),
+    ).fetchall()
     mg_norm = normalize_tr(muscle_group)
     out = []
     for r in rows:
@@ -46,16 +53,16 @@ def list_exercises(
 
 
 def create_exercise(
-    conn: sqlite3.Connection, name: str, muscle_group: str, equipment: str = "Serbest Ağırlık"
+    conn: Any, user_id: int, name: str, muscle_group: str, equipment: str = "Serbest Ağırlık"
 ) -> dict[str, Any]:
     clean_name = name.strip()
     search_norm = normalize_tr(f"{clean_name} {muscle_group} {equipment}")
     cur = conn.execute(
         """
-        INSERT INTO exercises (name, muscle_group, equipment, is_custom, search_norm, created_at)
-        VALUES (?, ?, ?, 1, ?, ?)
+        INSERT INTO exercises (user_id, name, muscle_group, equipment, is_custom, search_norm, created_at)
+        VALUES (?, ?, ?, ?, 1, ?, ?)
         """,
-        (clean_name, muscle_group.strip(), equipment.strip(), search_norm, now_iso()),
+        (user_id, clean_name, muscle_group.strip(), equipment.strip(), search_norm, now_iso()),
     )
     r = conn.execute("SELECT * FROM exercises WHERE id = ?", (cur.lastrowid,)).fetchone()
     return {
@@ -68,31 +75,38 @@ def create_exercise(
 
 
 def _resolve_exercise(
-    conn: sqlite3.Connection, exercise_id: int | None, exercise_name: str | None
+    conn: Any, user_id: int, exercise_id: int | None, exercise_name: str | None
 ) -> tuple[int, str]:
     if exercise_id is not None:
-        row = conn.execute("SELECT id, name FROM exercises WHERE id = ?", (exercise_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, name FROM exercises WHERE id = ? AND (user_id IS NULL OR user_id = ?)",
+            (exercise_id, user_id),
+        ).fetchone()
         if row is not None:
             return int(row["id"]), str(row["name"])
     if exercise_name:
         norm = normalize_tr(exercise_name)
-        rows = conn.execute("SELECT id, name, search_norm FROM exercises").fetchall()
+        rows = conn.execute(
+            "SELECT id, name FROM exercises WHERE user_id IS NULL OR user_id = ?",
+            (user_id,),
+        ).fetchall()
         for r in rows:
             if normalize_tr(r["name"]) == norm:
                 return int(r["id"]), str(r["name"])
-        created = create_exercise(conn, exercise_name.strip(), "Diğer", "Serbest Ağırlık")
+        created = create_exercise(conn, user_id, exercise_name.strip(), "Diğer", "Serbest Ağırlık")
         return int(created["id"]), str(created["name"])
-    raise HTTPException(status_code=400, detail="Her set için exercise_id veya exercise_name gereklidir.")
+    raise HTTPException(status_code=400, detail="Her set için geçerli exercise_id veya exercise_name gereklidir.")
 
 
-def create_workout(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+def create_workout(conn: Any, user_id: int, payload: dict[str, Any]) -> dict[str, Any]:
     now = now_iso()
     cur = conn.execute(
         """
-        INSERT INTO workouts (date, start_time, title, duration_min, energy_score, sleep_hours, notes, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO workouts (user_id, date, start_time, title, duration_min, energy_score, sleep_hours, notes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
+            user_id,
             payload["date"],
             payload.get("start_time") or "17:30",
             payload.get("title") or "Antrenman",
@@ -104,12 +118,14 @@ def create_workout(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[st
         ),
     )
     workout_id = cur.lastrowid
-    _insert_sets_and_cardio(conn, workout_id, payload.get("sets", []), payload.get("cardio", []))
-    return get_workout_detail(conn, workout_id)
+    _insert_sets_and_cardio(conn, user_id, workout_id, payload.get("sets", []), payload.get("cardio", []))
+    return get_workout_detail(conn, user_id, workout_id)
 
 
-def update_workout(conn: sqlite3.Connection, workout_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-    existing = conn.execute("SELECT id FROM workouts WHERE id = ?", (workout_id,)).fetchone()
+def update_workout(conn: Any, user_id: int, workout_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+    existing = conn.execute(
+        "SELECT id FROM workouts WHERE id = ? AND user_id = ?", (workout_id, user_id)
+    ).fetchone()
     if existing is None:
         raise HTTPException(status_code=404, detail=f"Antrenman bulunamadı (id={workout_id}).")
 
@@ -118,7 +134,7 @@ def update_workout(conn: sqlite3.Connection, workout_id: int, payload: dict[str,
         UPDATE workouts
         SET date = ?, start_time = ?, title = ?, duration_min = ?,
             energy_score = ?, sleep_hours = ?, notes = ?
-        WHERE id = ?
+        WHERE id = ? AND user_id = ?
         """,
         (
             payload["date"],
@@ -129,22 +145,24 @@ def update_workout(conn: sqlite3.Connection, workout_id: int, payload: dict[str,
             payload.get("sleep_hours"),
             payload.get("notes") or "",
             workout_id,
+            user_id,
         ),
     )
     conn.execute("DELETE FROM workout_sets WHERE workout_id = ?", (workout_id,))
     conn.execute("DELETE FROM cardio_logs WHERE workout_id = ?", (workout_id,))
-    _insert_sets_and_cardio(conn, workout_id, payload.get("sets", []), payload.get("cardio", []))
-    return get_workout_detail(conn, workout_id)
+    _insert_sets_and_cardio(conn, user_id, workout_id, payload.get("sets", []), payload.get("cardio", []))
+    return get_workout_detail(conn, user_id, workout_id)
 
 
 def _insert_sets_and_cardio(
-    conn: sqlite3.Connection,
+    conn: Any,
+    user_id: int,
     workout_id: int,
     sets: list[dict[str, Any]],
     cardio: list[dict[str, Any]],
 ) -> None:
     for idx, s in enumerate(sets, start=1):
-        ex_id, ex_name = _resolve_exercise(conn, s.get("exercise_id"), s.get("exercise_name"))
+        ex_id, ex_name = _resolve_exercise(conn, user_id, s.get("exercise_id"), s.get("exercise_name"))
         conn.execute(
             """
             INSERT INTO workout_sets (
@@ -183,20 +201,22 @@ def _insert_sets_and_cardio(
         )
 
 
-def list_workouts(conn: sqlite3.Connection, days: int = 60) -> list[dict[str, Any]]:
+def list_workouts(
+    conn: Any, user_id: int, days: int = 60, strict_window: bool = False
+) -> list[dict[str, Any]]:
     cutoff = (date.today() - timedelta(days=max(days, 1))).isoformat()
-    # Return workouts within `days` from today OR if all workouts are historical/future test dates, include up to 100 latest
     rows = conn.execute(
         """
         SELECT * FROM workouts
-        WHERE date >= ?
+        WHERE user_id = ? AND date >= ?
         ORDER BY date DESC, start_time DESC, id DESC
         """,
-        (cutoff,),
+        (user_id, cutoff),
     ).fetchall()
-    if not rows:
+    if not rows and not strict_window and days >= 60:
         rows = conn.execute(
-            "SELECT * FROM workouts ORDER BY date DESC, start_time DESC, id DESC LIMIT 100"
+            "SELECT * FROM workouts WHERE user_id = ? ORDER BY date DESC, start_time DESC, id DESC LIMIT 100",
+            (user_id,),
         ).fetchall()
 
     out: list[dict[str, Any]] = []
@@ -233,25 +253,39 @@ def list_workouts(conn: sqlite3.Connection, days: int = 60) -> list[dict[str, An
     return out
 
 
-def _is_before_workout(entry: dict[str, Any], start_time: str) -> bool:
-    """Determine whether an eaten entry occurred before workout start_time."""
-    logged_at = (entry.get("logged_at") or "").strip()
-    st = (start_time or "17:30").strip()[:5]
-    if logged_at and len(logged_at) >= 4:
-        # Normalize HH:MM
-        t_part = logged_at[-5:] if "T" in logged_at else logged_at[:5]
-        return t_part <= st
+def _parse_time_to_minutes(time_str: str | None) -> int | None:
+    """Parse '9:30', '09:30', or ISO '2026-12-03T18:30:00+03:00' cleanly into minutes since midnight."""
+    s = (time_str or "").strip()
+    if not s:
+        return None
+    m_iso = re.search(r"[T\s](\d{1,2}):(\d{2})", s)
+    if m_iso:
+        h, mn = int(m_iso.group(1)), int(m_iso.group(2))
+        if 0 <= h <= 23 and 0 <= mn <= 59:
+            return h * 60 + mn
+    m_hm = re.match(r"^(\d{1,2}):(\d{2})", s)
+    if m_hm:
+        h, mn = int(m_hm.group(1)), int(m_hm.group(2))
+        if 0 <= h <= 23 and 0 <= mn <= 59:
+            return h * 60 + mn
+    return None
 
-    # Fallback heuristic by meal_type when logged_at isn't set
+
+def _is_before_workout(entry: dict[str, Any], start_time: str) -> bool:
+    """Determine whether an eaten entry occurred before workout start_time using integer minutes."""
+    st_min = _parse_time_to_minutes(start_time)
+    if st_min is None:
+        st_min = 17 * 60 + 30
+    logged_min = _parse_time_to_minutes(entry.get("logged_at"))
+    if logged_min is not None:
+        return logged_min <= st_min
+
     mt = entry.get("meal_type") or ""
     if mt in ("antrenman_sonrasi",):
         return False
     if mt in ("kahvalti", "antrenman_oncesi"):
         return True
-    try:
-        hour = int(st.split(":")[0])
-    except Exception:
-        hour = 17
+    hour = st_min // 60
     if mt == "ogle":
         return hour >= 12
     if mt == "ara_ogun":
@@ -262,17 +296,16 @@ def _is_before_workout(entry: dict[str, Any], start_time: str) -> bool:
 
 
 def collect_pre_workout_physiology(
-    conn: sqlite3.Connection, workout_row: dict[str, Any]
+    conn: Any, user_id: int, workout_row: dict[str, Any]
 ) -> dict[str, Any]:
-    """Gather pre-workout fuel + sleep + 3-day calorie deficit + 14-day weight change."""
+    """Gather user's pre-workout fuel + sleep + 3-day calorie deficit + 14-day weight change."""
     w_date = workout_row["date"]
     start_time = workout_row["start_time"] or "17:30"
-    profile = get_profile_dict(conn)
+    profile = get_profile_dict(conn, user_id)
 
-    # Same-day eaten entries before start_time
     entry_rows = conn.execute(
-        "SELECT * FROM nutrition_entries WHERE date = ? AND status = 'eaten' ORDER BY id ASC",
-        (w_date,),
+        "SELECT * FROM nutrition_entries WHERE user_id = ? AND date = ? AND status = 'eaten' ORDER BY id ASC",
+        (user_id, w_date),
     ).fetchall()
     pre_entries = [dict(r) for r in entry_rows if _is_before_workout(dict(r), start_time)]
 
@@ -282,14 +315,14 @@ def collect_pre_workout_physiology(
     pre_fat = r1(sum(float(e["fat_g"]) for e in pre_entries))
     pre_sodium = r1(sum(float(e["sodium_mg"]) for e in pre_entries))
 
-    # Sleep hours: workout record takes precedence, else daily_metrics
-    m_row = conn.execute("SELECT * FROM daily_metrics WHERE date = ?", (w_date,)).fetchone()
+    m_row = conn.execute(
+        "SELECT * FROM daily_metrics WHERE user_id = ? AND date = ?", (user_id, w_date)
+    ).fetchone()
     sleep_hours = workout_row["sleep_hours"]
     if sleep_hours is None and m_row is not None:
         sleep_hours = m_row["sleep_hours"]
     water_ml = int(m_row["water_ml"]) if m_row and m_row["water_ml"] is not None else 0
 
-    # Last 3 days average calorie intake & deficit vs TDEE
     dt = date.fromisoformat(w_date)
     prev_dates = [(dt - timedelta(days=k)).isoformat() for k in (1, 2, 3)]
     placeholders = ",".join("?" for _ in prev_dates)
@@ -297,10 +330,11 @@ def collect_pre_workout_physiology(
         f"""
         SELECT date, SUM(calories) AS kcal, SUM(carbs_g) AS carbs
         FROM nutrition_entries
-        WHERE date IN ({placeholders}) AND status = 'eaten'
+        WHERE user_id = ? AND date IN ({placeholders}) AND status = 'eaten'
         GROUP BY date
+        HAVING SUM(calories) >= 600
         """,
-        prev_dates,
+        [user_id, *prev_dates],
     ).fetchall()
     tdee = float(profile["tdee"] or 2600)
     if d3_rows:
@@ -310,7 +344,7 @@ def collect_pre_workout_physiology(
         avg_3d_kcal = None
         avg_3d_deficit = None
 
-    weight_info = get_weight_analytics(conn, days=30)
+    weight_info = get_weight_analytics(conn, user_id, days=30, as_of_date=w_date)
 
     meal_items = [
         {
@@ -422,7 +456,8 @@ def _find_closest_prior_session(
 
 
 def _load_exercise_sessions(
-    conn: sqlite3.Connection,
+    conn: Any,
+    user_id: int,
     exercise_id: int,
     up_to_date: str | None = None,
     exclude_workout_id: int | None = None,
@@ -431,9 +466,9 @@ def _load_exercise_sessions(
         SELECT ws.*, w.date AS workout_date
         FROM workout_sets ws
         JOIN workouts w ON w.id = ws.workout_id
-        WHERE ws.exercise_id = ?
+        WHERE w.user_id = ? AND ws.exercise_id = ?
     """
-    params: list[Any] = [exercise_id]
+    params: list[Any] = [user_id, exercise_id]
     if up_to_date is not None:
         query += " AND w.date <= ?"
         params.append(up_to_date)
@@ -460,8 +495,10 @@ def _load_exercise_sessions(
     return sessions
 
 
-def get_workout_detail(conn: sqlite3.Connection, workout_id: int) -> dict[str, Any]:
-    w = conn.execute("SELECT * FROM workouts WHERE id = ?", (workout_id,)).fetchone()
+def get_workout_detail(conn: Any, user_id: int, workout_id: int) -> dict[str, Any]:
+    w = conn.execute(
+        "SELECT * FROM workouts WHERE id = ? AND user_id = ?", (workout_id, user_id)
+    ).fetchone()
     if w is None:
         raise HTTPException(status_code=404, detail=f"Antrenman bulunamadı (id={workout_id}).")
     w_dict = dict(w)
@@ -511,7 +548,6 @@ def get_workout_detail(conn: sqlite3.Connection, workout_id: int) -> dict[str, A
         for r in cardio_rows
     ]
 
-    # Per-exercise comparisons (1 week ago & 2 weeks ago + PR flag)
     by_ex: dict[int, list[dict[str, Any]]] = {}
     for s in sets:
         by_ex.setdefault(s["exercise_id"], []).append(s)
@@ -521,9 +557,8 @@ def get_workout_detail(conn: sqlite3.Connection, workout_id: int) -> dict[str, A
     for ex_id, ex_sets in by_ex.items():
         cur_summary = _summarize_exercise_session(ex_sets)
         prior_sessions = _load_exercise_sessions(
-            conn, ex_id, up_to_date=w_dict["date"], exclude_workout_id=workout_id
+            conn, user_id, ex_id, up_to_date=w_dict["date"], exclude_workout_id=workout_id
         )
-        # Strictly earlier sessions for PR & 1w/2w comparisons
         earlier = [s for s in prior_sessions if s["date"] < w_dict["date"]]
         prior_max_1rm = max((s["best_est_1rm"] for s in earlier), default=0.0)
         is_pr = bool(cur_summary["best_est_1rm"] > prior_max_1rm and cur_summary["best_est_1rm"] > 0)
@@ -550,7 +585,7 @@ def get_workout_detail(conn: sqlite3.Connection, workout_id: int) -> dict[str, A
             }
         )
 
-    pre_workout_nutrition = collect_pre_workout_physiology(conn, w_dict)
+    pre_workout_nutrition = collect_pre_workout_physiology(conn, user_id, w_dict)
     working_sets = [s for s in sets if not s["is_warmup"]]
     total_volume = r1(sum(s["weight_kg"] * s["reps"] for s in working_sets))
 
@@ -572,13 +607,16 @@ def get_workout_detail(conn: sqlite3.Connection, workout_id: int) -> dict[str, A
 
 
 def get_exercise_history(
-    conn: sqlite3.Connection, exercise_id: int, days: int = 90
+    conn: Any, user_id: int, exercise_id: int, days: int = 90
 ) -> dict[str, Any]:
-    ex = conn.execute("SELECT * FROM exercises WHERE id = ?", (exercise_id,)).fetchone()
+    ex = conn.execute(
+        "SELECT * FROM exercises WHERE id = ? AND (user_id IS NULL OR user_id = ?)",
+        (exercise_id, user_id),
+    ).fetchone()
     if ex is None:
         raise HTTPException(status_code=404, detail=f"Egzersiz bulunamadı (id={exercise_id}).")
 
-    all_sessions = _load_exercise_sessions(conn, exercise_id)
+    all_sessions = _load_exercise_sessions(conn, user_id, exercise_id)
     pr_weight = max((s["top_weight_kg"] for s in all_sessions), default=0.0)
     pr_1rm = max((s["best_est_1rm"] for s in all_sessions), default=0.0)
 

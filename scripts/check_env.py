@@ -24,7 +24,7 @@ DB_PATH = DATA_DIR / "kalori_takip.db"
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist" / "index.html"
 EXPECTED_OLLAMA_MODELS_DIR = Path(r"D:\kalori-takip-models")
 OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
-EXPECTED_MODEL = "qwen2.5:7b"
+EXPECTED_MODEL = "gemma3:4b"
 
 REQUIRED_MODULES = [
     ("fastapi", "fastapi"),

@@ -1,0 +1,38 @@
+# Kalori Takip - Fly.io 7/24 Bulut Yapilandirmasi (Hic Uyumasin Modu)
+# NOT: Asagidaki "app" adi Fly.io genelinde kuresel olarak benzersiz olmalidir.
+# "kalori-takip" baskasi tarafindan alinmissa ornegin "kalori-takip-mustafa" gibi kendinize ozel bir adla degistirin.
+#
+# Gizli degiskenleri (ozel davet kodunuz dahil) su komutla ayarlayin:
+#   fly secrets set DATABASE_URL="postgresql://..." GEMINI_API_KEY="AIza..." INVITE_CODE="OZEL_DAVET_KODUN" APP_SECRET="$(openssl rand -hex 32)"
+
+app = "kalori-takip"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  AI_PROVIDER = "gemini"
+  GEMINI_MODEL = "gemini-2.5-flash"
+  DAILY_AI_LIMIT = "40"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "45s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/health"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

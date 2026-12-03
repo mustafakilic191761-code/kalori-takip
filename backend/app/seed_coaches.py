@@ -436,13 +436,18 @@ def seed_coaches(conn: sqlite3.Connection) -> int:
         else:
             coach_id = row["id"]
 
-        for topic, (stance, summary, detail) in c["stances"].items():
-            conn.execute(
+        stance_batch = [
+            (coach_id, topic, stance, summary, detail)
+            for topic, (stance, summary, detail) in c["stances"].items()
+        ]
+        if stance_batch:
+            conn.executemany(
                 """
-                INSERT OR IGNORE INTO coach_stances (coach_id, topic, stance, summary, detail)
+                INSERT INTO coach_stances (coach_id, topic, stance, summary, detail)
                 VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(coach_id, topic) DO NOTHING
                 """,
-                (coach_id, topic, stance, summary, detail),
+                stance_batch,
             )
 
     return conn.execute("SELECT COUNT(*) FROM coaches").fetchone()[0]

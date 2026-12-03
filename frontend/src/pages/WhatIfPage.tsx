@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -18,7 +18,14 @@ import type {
   WhatIfSimulateResponse,
 } from '../types/api';
 import { api } from '../lib/api';
-import { MEAL_LABELS, MEAL_ORDER, fmtDateTr, fmtNum, fmtSigned } from '../lib/format';
+import {
+  MEAL_LABELS,
+  MEAL_ORDER,
+  fmtDateTr,
+  fmtNum,
+  fmtSigned,
+  getModelBadgeMeta,
+} from '../lib/format';
 import { MarkdownText } from '../components/MarkdownText';
 
 interface WhatIfPageProps {
@@ -26,6 +33,17 @@ interface WhatIfPageProps {
   onApplied: () => void;
   onContinueInChat: (prompt: string) => void;
   onToast: (type: 'success' | 'error' | 'info', msg: string) => void;
+}
+
+interface ExtraSnapshot {
+  food_id: number | null;
+  custom_name: string;
+  grams: number;
+  calories: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  sodium_mg: number;
 }
 
 const QUICK_SCENARIOS = [
@@ -65,6 +83,7 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
   const [simulating, setSimulating] = useState(false);
   const [applying, setApplying] = useState(false);
   const [result, setResult] = useState<WhatIfSimulateResponse | null>(null);
+  const [extraSnapshot, setExtraSnapshot] = useState<ExtraSnapshot | null>(null);
   const [editedAdjustments, setEditedAdjustments] = useState<Record<number, number>>({});
   const [enabledAdjustments, setEnabledAdjustments] = useState<Record<number, boolean>>({});
 
@@ -109,7 +128,11 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
       if (list.length > 0) {
         const picked = list[0];
         handleSelectFood(picked, sc.units);
-        await runSimulationWithFood(picked, picked.unit_grams ? Math.round(picked.unit_grams * sc.units) : 200, picked.unit_grams ? sc.units : null);
+        await runSimulationWithFood(
+          picked,
+          picked.unit_grams ? Math.round(picked.unit_grams * sc.units) : 200,
+          picked.unit_grams ? sc.units : null
+        );
       } else {
         onToast('info', `"${sc.query}" katalogda bulunamadı, serbest girişle deneyebilirsin.`);
       }
@@ -118,7 +141,9 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
     }
   };
 
-  const initAdjustmentsFromResult = (res: WhatIfSimulateResponse) => {
+  const initAdjustmentsFromResult = (res: WhatIfSimulateResponse, snap: ExtraSnapshot) => {
+    setResult(res);
+    setExtraSnapshot(snap);
     const edits: Record<number, number> = {};
     const enabled: Record<number, boolean> = {};
     (res.rebalance_suggestions || []).forEach((s) => {
@@ -139,8 +164,16 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
         unit_count: uCount,
         include_ai_comment: includeAi,
       });
-      setResult(res);
-      initAdjustmentsFromResult(res);
+      initAdjustmentsFromResult(res, {
+        food_id: food.id,
+        custom_name: res.food_label || food.name,
+        grams: g,
+        calories: res.extra_macros.calories,
+        protein_g: res.extra_macros.protein_g,
+        carbs_g: res.extra_macros.carbs_g,
+        fat_g: res.extra_macros.fat_g,
+        sodium_mg: res.extra_macros.sodium_mg ?? 0,
+      });
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Simülasyon başarısız oldu.');
     } finally {
@@ -161,9 +194,10 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
 
     setSimulating(true);
     try {
+      const label = customName.trim() || 'Ekstra Öğün';
       const res = await api.simulateWhatIf({
         date: selectedDate,
-        custom_name: customName.trim() || 'Ekstra Öğün',
+        custom_name: label,
         grams: 100,
         custom_calories: customCalories,
         custom_protein_g: customProtein,
@@ -172,8 +206,16 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
         custom_sodium_mg: customSodium,
         include_ai_comment: includeAi,
       });
-      setResult(res);
-      initAdjustmentsFromResult(res);
+      initAdjustmentsFromResult(res, {
+        food_id: null,
+        custom_name: label,
+        grams: 100,
+        calories: res.extra_macros.calories,
+        protein_g: res.extra_macros.protein_g,
+        carbs_g: res.extra_macros.carbs_g,
+        fat_g: res.extra_macros.fat_g,
+        sodium_mg: res.extra_macros.sodium_mg ?? customSodium ?? 0,
+      });
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Simülasyon başarısız oldu.');
     } finally {
@@ -181,8 +223,45 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
     }
   };
 
+  // Live dynamic recalculation of each row's saved macros & post-rebalance remaining when checkboxes or grams change!
+  const liveRebalance = useMemo(() => {
+    if (!result) return null;
+    const rows = (result.rebalance_suggestions || []).map((s) => {
+      const checked = enabledAdjustments[s.entry_id] ?? true;
+      const newG = Math.max(0, editedAdjustments[s.entry_id] ?? s.suggested_grams);
+      const baseCut = Math.max(0.0001, s.current_grams - s.suggested_grams);
+      const actualCut = checked ? s.current_grams - newG : 0;
+      const ratio = s.current_grams - s.suggested_grams > 0 ? actualCut / baseCut : 0;
+      return {
+        ...s,
+        checked,
+        newG,
+        delta: newG - s.current_grams,
+        liveSavedCalories: Math.round(s.saved_calories * ratio),
+        liveSavedProtein: Math.round(s.saved_protein_g * ratio * 10) / 10,
+        liveSavedCarbs: Math.round(s.saved_carbs_g * ratio * 10) / 10,
+        liveSavedFat: Math.round(s.saved_fat_g * ratio * 10) / 10,
+      };
+    });
+
+    const totalSavedCal = rows.reduce((acc, r) => acc + r.liveSavedCalories, 0);
+    const totalSavedPro = rows.reduce((acc, r) => acc + r.liveSavedProtein, 0);
+    const totalSavedCarb = rows.reduce((acc, r) => acc + r.liveSavedCarbs, 0);
+    const totalSavedFat = rows.reduce((acc, r) => acc + r.liveSavedFat, 0);
+
+    return {
+      rows,
+      postRemaining: {
+        calories: (result.after_remaining?.calories ?? 0) + totalSavedCal,
+        protein_g: (result.after_remaining?.protein_g ?? 0) + totalSavedPro,
+        carbs_g: (result.after_remaining?.carbs_g ?? 0) + totalSavedCarb,
+        fat_g: (result.after_remaining?.fat_g ?? 0) + totalSavedFat,
+      },
+    };
+  }, [result, editedAdjustments, enabledAdjustments]);
+
   const handleApplyPlan = async () => {
-    if (!result) return;
+    if (!result || !extraSnapshot) return;
     setApplying(true);
     try {
       const adjustments = (result.rebalance_suggestions || [])
@@ -195,15 +274,15 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
       await api.applyWhatIf({
         date: selectedDate,
         extra_entry: {
-          food_id: mode === 'catalog' && selectedFood ? selectedFood.id : null,
-          custom_name: mode === 'custom' ? customName.trim() || result.food_label : result.food_label,
-          grams: mode === 'catalog' ? grams : 100,
+          food_id: extraSnapshot.food_id,
+          custom_name: extraSnapshot.custom_name,
+          grams: extraSnapshot.grams,
           meal_type: mealType,
-          calories: result.extra_macros.calories,
-          protein_g: result.extra_macros.protein_g,
-          carbs_g: result.extra_macros.carbs_g,
-          fat_g: result.extra_macros.fat_g,
-          sodium_mg: result.extra_macros.sodium_mg ?? 0,
+          calories: extraSnapshot.calories,
+          protein_g: extraSnapshot.protein_g,
+          carbs_g: extraSnapshot.carbs_g,
+          fat_g: extraSnapshot.fat_g,
+          sodium_mg: extraSnapshot.sodium_mg,
         },
         adjustments,
       });
@@ -218,6 +297,8 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
       setApplying(false);
     }
   };
+
+  const aiBadge = result?.model_used ? getModelBadgeMeta(result.model_used) : null;
 
   return (
     <div className="space-y-5">
@@ -235,7 +316,8 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
             <p className="text-xs sm:text-sm text-zinc-300 max-w-2xl leading-relaxed">
               Plansız bir öğün yemek zorunda kaldığında panik yok. Gerçek yağ vs su tutumu etkisini
               gör, kalan planlı öğünlerindeki (pirinç, tavuk vb.) gramajları tek tıkla yeniden
-              dengele. <span className="text-emerald-300 font-semibold">({fmtDateTr(selectedDate)})</span>
+              dengele.{' '}
+              <span className="text-emerald-300 font-semibold">({fmtDateTr(selectedDate)})</span>
             </p>
           </div>
         </div>
@@ -308,7 +390,6 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
               />
             </div>
 
-            {/* Search results chips */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-52 overflow-y-auto pr-1">
               {searching && searchResults.length === 0 ? (
                 <div className="col-span-full py-4 text-center text-xs text-zinc-400">
@@ -321,7 +402,7 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                     <button
                       key={f.id}
                       type="button"
-                      onClick={() => handleSelectFood(f, f.unit_grams ? 1 : 1)}
+                      onClick={() => handleSelectFood(f, 1)}
                       className={`text-left p-2.5 rounded-xl border transition-all ${
                         isSelected
                           ? 'bg-amber-500/15 border-amber-400/60 text-zinc-50'
@@ -331,7 +412,9 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                       <p className="text-xs font-bold truncate">{f.name}</p>
                       <p className="text-[11px] text-zinc-400 tabular-nums mt-0.5">
                         {fmtNum(Math.round(f.calories_per_100g))} kcal/100g
-                        {f.unit_name && f.unit_grams ? ` • 1 ${f.unit_name}=${fmtNum(f.unit_grams)}g` : ''}
+                        {f.unit_name && f.unit_grams
+                          ? ` • 1 ${f.unit_name}=${fmtNum(f.unit_grams)}g`
+                          : ''}
                       </p>
                     </button>
                   );
@@ -355,7 +438,9 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                         const g = Math.max(0, Number(e.target.value));
                         setGrams(g);
                         setUnitCount(
-                          selectedFood.unit_grams ? Math.round((g / selectedFood.unit_grams) * 100) / 100 : null
+                          selectedFood.unit_grams
+                            ? Math.round((g / selectedFood.unit_grams) * 100) / 100
+                            : null
                         );
                       }}
                       className="w-24 rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-1.5 text-sm font-bold text-zinc-100 tabular-nums text-right"
@@ -380,7 +465,8 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                             : 'bg-zinc-950 border-zinc-800 text-zinc-300'
                         }`}
                       >
-                        {cnt} {selectedFood.unit_name} ({Math.round((selectedFood.unit_grams || 0) * cnt)}g)
+                        {cnt} {selectedFood.unit_name} (
+                        {Math.round((selectedFood.unit_grams || 0) * cnt)}g)
                       </button>
                     ))}
                   </div>
@@ -401,7 +487,9 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
               />
             </div>
             <div>
-              <label className="text-[11px] text-emerald-400 font-semibold block mb-1">Kalori (kcal)</label>
+              <label className="text-[11px] text-emerald-400 font-semibold block mb-1">
+                Kalori (kcal)
+              </label>
               <input
                 type="number"
                 min={0}
@@ -473,7 +561,7 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
       </form>
 
       {/* Simulation Results */}
-      {result && (
+      {result && liveRebalance && (
         <div className="space-y-4">
           {/* 1. Extra Food & Before vs After Remaining */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
@@ -486,9 +574,15 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                 +{fmtNum(Math.round(result.extra_macros.calories))} kcal
               </p>
               <div className="flex items-center gap-3 text-xs tabular-nums pt-1">
-                <span className="text-cyan-300 font-semibold">P {fmtNum(result.extra_macros.protein_g, 1)}g</span>
-                <span className="text-amber-300 font-semibold">K {fmtNum(result.extra_macros.carbs_g, 1)}g</span>
-                <span className="text-rose-300 font-semibold">Y {fmtNum(result.extra_macros.fat_g, 1)}g</span>
+                <span className="text-cyan-300 font-semibold">
+                  P {fmtNum(result.extra_macros.protein_g, 1)}g
+                </span>
+                <span className="text-amber-300 font-semibold">
+                  K {fmtNum(result.extra_macros.carbs_g, 1)}g
+                </span>
+                <span className="text-rose-300 font-semibold">
+                  Y {fmtNum(result.extra_macros.fat_g, 1)}g
+                </span>
               </div>
             </div>
 
@@ -560,7 +654,9 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                   <Scale className="w-5 h-5 text-rose-400" />
                 </div>
                 <div>
-                  <p className="text-[11px] text-zinc-400 font-semibold">Gerçek Teorik Yağ Karşılığı</p>
+                  <p className="text-[11px] text-zinc-400 font-semibold">
+                    Gerçek Teorik Yağ Karşılığı
+                  </p>
                   <p className="text-xl font-extrabold text-rose-300 tabular-nums">
                     {fmtNum(result.theoretical_fat_g, 0)} gram
                   </p>
@@ -573,11 +669,15 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                   <Droplets className="w-5 h-5 text-cyan-400" />
                 </div>
                 <div>
-                  <p className="text-[11px] text-zinc-400 font-semibold">Beklenen Geçici Su Tutumu</p>
+                  <p className="text-[11px] text-zinc-400 font-semibold">
+                    Beklenen Geçici Su Tutumu
+                  </p>
                   <p className="text-xl font-extrabold text-cyan-300 tabular-nums">
                     {fmtSigned(result.predicted_water_retention_kg, 2, ' kg')}
                   </p>
-                  <p className="text-[11px] text-zinc-500">Glikojen + sodyum suyu (2-3 günde atılır)</p>
+                  <p className="text-[11px] text-zinc-500">
+                    Glikojen + sodyum suyu (2-3 günde atılır)
+                  </p>
                 </div>
               </div>
             </div>
@@ -589,7 +689,7 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
             )}
           </div>
 
-          {/* 3. Dynamic Rebalance Table */}
+          {/* 3. Dynamic Rebalance Table (Live-updating!) */}
           <div className="card-athletic rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -598,7 +698,8 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                 </h3>
                 <p className="text-xs text-zinc-400">
                   Kalan planlı öğünlerden önce karbonhidrat/yağ gramajı kısılarak protein hedefin
-                  korunur. İstersen gramajları elle düzenleyebilirsin.
+                  korunur. Kutucukları veya gramajları değiştirdiğinde aşağıdaki kalan özet anında
+                  güncellenir.
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -617,114 +718,108 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
               </div>
             </div>
 
-            {(result.rebalance_suggestions || []).length === 0 ? (
+            {liveRebalance.rows.length === 0 ? (
               <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-4 text-xs text-zinc-300">
-                Bugün için henüz yenmemiş planlı (<code className="text-emerald-300">planned</code>)
-                bir öğün kalmamış veya aşım yok. İstersen sadece bu öğünü günlüğe ekleyebilir ya da
-                aşağıdaki yarına aktarma/yürüyüş seçeneğini kullanabilirsin.
+                Bugün için henüz yenmemiş planlı bir öğün kalmamış veya aşım yok. İstersen sadece bu
+                öğünü günlüğe ekleyebilir ya da aşağıdaki yarına aktarma / yürüyüş seçeneğini
+                kullanabilirsin.
               </div>
             ) : (
               <div className="space-y-2">
-                {result.rebalance_suggestions.map((s) => {
-                  const checked = enabledAdjustments[s.entry_id] ?? true;
-                  const newG = editedAdjustments[s.entry_id] ?? s.suggested_grams;
-                  const delta = newG - s.current_grams;
-                  return (
-                    <div
-                      key={s.entry_id}
-                      className={`rounded-xl p-3.5 border transition-all ${
-                        checked
-                          ? 'bg-emerald-500/8 border-emerald-500/30'
-                          : 'bg-zinc-900/50 border-zinc-800/60 opacity-60'
-                      }`}
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                        <div className="flex items-start gap-2.5">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) =>
-                              setEnabledAdjustments((prev) => ({
-                                ...prev,
-                                [s.entry_id]: e.target.checked,
-                              }))
-                            }
-                            className="mt-1 w-4 h-4 accent-emerald-500 rounded"
-                          />
-                          <div>
-                            <p className="text-sm font-bold text-zinc-100">
-                              {s.food_name}{' '}
-                              <span className="text-[11px] font-normal text-zinc-400">
-                                ({MEAL_LABELS[s.meal_type as MealType] || s.meal_type})
-                              </span>
-                            </p>
-                            <p className="text-xs text-zinc-400 mt-0.5">{s.reason}</p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0 pl-6 sm:pl-0">
-                          <span className="text-xs text-zinc-400 tabular-nums line-through">
-                            {fmtNum(s.current_grams)}g
-                          </span>
-                          <ArrowRight className="w-3.5 h-3.5 text-emerald-400" />
-                          <input
-                            type="number"
-                            min={0}
-                            value={newG}
-                            disabled={!checked}
-                            onChange={(e) =>
-                              setEditedAdjustments((prev) => ({
-                                ...prev,
-                                [s.entry_id]: Math.max(0, Number(e.target.value)),
-                              }))
-                            }
-                            className="w-20 rounded-lg bg-zinc-950 border border-emerald-500/40 px-2 py-1 text-sm font-extrabold text-emerald-300 tabular-nums text-right"
-                          />
-                          <span className="text-xs font-bold text-amber-300 tabular-nums min-w-[52px]">
-                            ({fmtSigned(delta, 0, 'g')})
-                          </span>
+                {liveRebalance.rows.map((s) => (
+                  <div
+                    key={s.entry_id}
+                    className={`rounded-xl p-3.5 border transition-all ${
+                      s.checked
+                        ? 'bg-emerald-500/8 border-emerald-500/30'
+                        : 'bg-zinc-900/50 border-zinc-800/60 opacity-60'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={s.checked}
+                          onChange={(e) =>
+                            setEnabledAdjustments((prev) => ({
+                              ...prev,
+                              [s.entry_id]: e.target.checked,
+                            }))
+                          }
+                          className="mt-1 w-4 h-4 accent-emerald-500 rounded"
+                        />
+                        <div>
+                          <p className="text-sm font-bold text-zinc-100">
+                            {s.food_name}{' '}
+                            <span className="text-[11px] font-normal text-zinc-400">
+                              ({MEAL_LABELS[s.meal_type as MealType] || s.meal_type})
+                            </span>
+                          </p>
+                          <p className="text-xs text-zinc-400 mt-0.5">{s.reason}</p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-3 text-[11px] text-zinc-400 mt-2 pl-6 tabular-nums">
-                        <span className="text-emerald-300 font-semibold">
-                          -{fmtNum(Math.round(s.saved_calories))} kcal tasarruf
+
+                      <div className="flex items-center gap-2 shrink-0 pl-6 sm:pl-0">
+                        <span className="text-xs text-zinc-400 tabular-nums line-through">
+                          {fmtNum(s.current_grams)}g
                         </span>
-                        <span>P: -{fmtNum(s.saved_protein_g, 1)}g</span>
-                        <span>K: -{fmtNum(s.saved_carbs_g, 1)}g</span>
-                        <span>Y: -{fmtNum(s.saved_fat_g, 1)}g</span>
+                        <ArrowRight className="w-3.5 h-3.5 text-emerald-400" />
+                        <input
+                          type="number"
+                          min={0}
+                          max={s.current_grams}
+                          value={s.newG}
+                          disabled={!s.checked}
+                          onChange={(e) =>
+                            setEditedAdjustments((prev) => ({
+                              ...prev,
+                              [s.entry_id]: Math.max(0, Number(e.target.value)),
+                            }))
+                          }
+                          className="w-20 rounded-lg bg-zinc-950 border border-emerald-500/40 px-2 py-1 text-sm font-extrabold text-emerald-300 tabular-nums text-right"
+                        />
+                        <span className="text-xs font-bold text-amber-300 tabular-nums min-w-[52px]">
+                          ({fmtSigned(s.checked ? s.delta : 0, 0, 'g')})
+                        </span>
                       </div>
                     </div>
-                  );
-                })}
+                    <div className="flex items-center gap-3 text-[11px] text-zinc-400 mt-2 pl-6 tabular-nums">
+                      <span className="text-emerald-300 font-semibold">
+                        -{fmtNum(Math.round(s.liveSavedCalories))} kcal tasarruf
+                      </span>
+                      <span>P: -{fmtNum(s.liveSavedProtein, 1)}g</span>
+                      <span>K: -{fmtNum(s.liveSavedCarbs, 1)}g</span>
+                      <span>Y: -{fmtNum(s.liveSavedFat, 1)}g</span>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
 
-            {/* Post-Rebalance Summary + 1-Click Apply */}
-            {result.post_rebalance_remaining && (
-              <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-zinc-400 font-semibold">Dengeleme Sonrası Kalan:</span>
-                <div className="flex items-center gap-3 tabular-nums font-bold">
-                  <span
-                    className={
-                      result.post_rebalance_remaining.calories >= -50
-                        ? 'text-emerald-400'
-                        : 'text-amber-300'
-                    }
-                  >
-                    {fmtNum(Math.round(result.post_rebalance_remaining.calories))} kcal
-                  </span>
-                  <span className="text-cyan-300">
-                    P {fmtNum(Math.round(result.post_rebalance_remaining.protein_g))}g
-                  </span>
-                  <span className="text-amber-300">
-                    K {fmtNum(Math.round(result.post_rebalance_remaining.carbs_g))}g
-                  </span>
-                  <span className="text-rose-300">
-                    Y {fmtNum(Math.round(result.post_rebalance_remaining.fat_g))}g
-                  </span>
-                </div>
+            {/* Live Post-Rebalance Summary + 1-Click Apply */}
+            <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-zinc-400 font-semibold">Dengeleme Sonrası Canlı Kalan:</span>
+              <div className="flex items-center gap-3 tabular-nums font-bold">
+                <span
+                  className={
+                    liveRebalance.postRemaining.calories >= -50
+                      ? 'text-emerald-400'
+                      : 'text-amber-300'
+                  }
+                >
+                  {fmtNum(Math.round(liveRebalance.postRemaining.calories))} kcal
+                </span>
+                <span className="text-cyan-300">
+                  P {fmtNum(Math.round(liveRebalance.postRemaining.protein_g))}g
+                </span>
+                <span className="text-amber-300">
+                  K {fmtNum(Math.round(liveRebalance.postRemaining.carbs_g))}g
+                </span>
+                <span className="text-rose-300">
+                  Y {fmtNum(Math.round(liveRebalance.postRemaining.fat_g))}g
+                </span>
               </div>
-            )}
+            </div>
 
             <button
               type="button"
@@ -770,11 +865,40 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
             )}
 
             <div className="card-athletic rounded-2xl p-4 space-y-3 border-emerald-500/25">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-sm font-bold text-emerald-300 flex items-center gap-1.5">
                   <Bot className="w-4 h-4" /> AI Koç Yorumu
                 </span>
+                {aiBadge && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      aiBadge.tone === 'ollama'
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : aiBadge.tone === 'cloud'
+                        ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
+                        : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        aiBadge.tone === 'ollama'
+                          ? 'bg-emerald-400'
+                          : aiBadge.tone === 'cloud'
+                          ? 'bg-cyan-400'
+                          : 'bg-amber-400'
+                      }`}
+                    />
+                    {aiBadge.label}
+                  </span>
+                )}
               </div>
+
+              {result.fallback_reason && (
+                <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-200">
+                  ⚠️ Canlı LLM yerine çevrimdışı analiz kullanıldı: {result.fallback_reason}
+                </div>
+              )}
+
               {result.ai_commentary ? (
                 <MarkdownText text={result.ai_commentary} />
               ) : (

@@ -1,42 +1,48 @@
-import React, { useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, Plus, X } from 'lucide-react';
 import type { Food, FoodCreateInput } from '../types/api';
 import { api } from '../lib/api';
+import { SEED_FOOD_CATEGORIES } from '../lib/format';
+import { useModalBehavior } from '../lib/useModal';
 
 interface CustomFoodModalProps {
+  editFood?: Food | null;
+  availableCategories?: string[];
   onClose: () => void;
-  onCreated: (food: Food) => void;
+  onSaved: (food: Food, isEdit: boolean) => void;
 }
 
-const MARKET_OPTIONS = ['BİM', 'A101', 'Migros', 'CarrefourSA', 'ŞOK', 'Ev Yemeği', 'Dışarıda', 'Özel'];
-const CATEGORY_OPTIONS = [
-  'Protein & Et',
-  'Tahıl & Karbonhidrat',
-  'Süt & Kahvaltılık',
-  'Yağ & Kuruyemiş',
-  'Sebze & Meyve',
-  'Supplement',
-  'Atıştırmalık',
-  'Ev Yemeği & Dışarıda',
-  'İçecek',
-];
+const MARKET_OPTIONS = ['BİM', 'A101', 'Migros', 'CarrefourSA', 'ŞOK', 'Ev Yemeği', 'Dışarıda', 'Genel', 'Özel'];
 
-export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({ onClose, onCreated }) => {
+export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({
+  editFood = null,
+  availableCategories = [],
+  onClose,
+  onSaved,
+}) => {
+  useModalBehavior(true, onClose);
+
+  const categoryOptions = useMemo(() => {
+    const merged = new Set<string>([...SEED_FOOD_CATEGORIES, ...availableCategories]);
+    if (editFood?.category) merged.add(editFood.category);
+    return Array.from(merged);
+  }, [availableCategories, editFood?.category]);
+
   const [form, setForm] = useState<FoodCreateInput>({
-    name: '',
-    brand: '',
-    market_tag: 'BİM',
-    category: 'Protein & Et',
-    calories_per_100g: 150,
-    protein_per_100g: 20,
-    carbs_per_100g: 5,
-    fat_per_100g: 5,
-    fiber_per_100g: 0,
-    sodium_mg_per_100g: 100,
-    default_state: 'raw',
-    cooked_weight_ratio: 1,
-    unit_name: '',
-    unit_grams: null,
+    name: editFood?.name || '',
+    brand: editFood?.brand || '',
+    market_tag: editFood?.market_tag || 'BİM',
+    category: editFood?.category || 'Et & Tavuk',
+    calories_per_100g: editFood?.calories_per_100g ?? 150,
+    protein_per_100g: editFood?.protein_per_100g ?? 20,
+    carbs_per_100g: editFood?.carbs_per_100g ?? 5,
+    fat_per_100g: editFood?.fat_per_100g ?? 5,
+    fiber_per_100g: editFood?.fiber_per_100g ?? 0,
+    sodium_mg_per_100g: editFood?.sodium_mg_per_100g ?? 100,
+    default_state: editFood?.default_state || 'raw',
+    cooked_weight_ratio: editFood?.cooked_weight_ratio ?? 1,
+    unit_name: editFood?.unit_name || '',
+    unit_grams: editFood?.unit_grams ?? null,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -46,18 +52,24 @@ export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({ onClose, onCre
     if (!form.name.trim()) return;
     setSaving(true);
     setError('');
+    const payload: FoodCreateInput = {
+      ...form,
+      name: form.name.trim(),
+      brand: form.brand?.trim() || 'Özel',
+      unit_name: form.unit_name?.trim() || 'porsiyon',
+      unit_grams: form.unit_grams && form.unit_grams > 0 ? form.unit_grams : 100,
+    };
     try {
-      const created = await api.createFood({
-        ...form,
-        name: form.name.trim(),
-        brand: form.brand?.trim() || 'Özel',
-        unit_name: form.unit_name?.trim() || 'porsiyon',
-        unit_grams: form.unit_grams && form.unit_grams > 0 ? form.unit_grams : 100,
-      });
-      onCreated(created);
+      if (editFood) {
+        const updated = await api.updateFood(editFood.id, payload);
+        onSaved(updated, true);
+      } else {
+        const created = await api.createFood(payload);
+        onSaved(created, false);
+      }
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Besin eklenemedi.');
+      setError(err instanceof Error ? err.message : 'Besin kaydedilemedi.');
     } finally {
       setSaving(false);
     }
@@ -68,11 +80,13 @@ export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({ onClose, onCre
       <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={onClose} />
       <form
         onSubmit={handleSubmit}
-        className="relative w-full sm:max-w-lg bg-[#121216] border border-zinc-800 rounded-t-3xl sm:rounded-2xl p-5 safe-bottom max-h-[92vh] overflow-y-auto shadow-2xl space-y-4"
+        className="relative w-full sm:max-w-lg bg-[#121216] border border-zinc-800 rounded-t-3xl sm:rounded-2xl p-5 safe-bottom max-h-[92dvh] overflow-y-auto shadow-2xl space-y-4"
       >
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-base font-bold text-zinc-50">Kendi Ürününü Ekle</h3>
+            <h3 className="text-base font-bold text-zinc-50">
+              {editFood ? 'Özel Ürünü Düzenle' : 'Kendi Ürününü Ekle'}
+            </h3>
             <p className="text-xs text-zinc-400">Ambalaj arkasındaki 100g etiket değerlerini gir.</p>
           </div>
           <button
@@ -136,7 +150,7 @@ export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({ onClose, onCre
               onChange={(e) => setForm({ ...form, category: e.target.value })}
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100"
             >
-              {CATEGORY_OPTIONS.map((c) => (
+              {categoryOptions.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -148,7 +162,9 @@ export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({ onClose, onCre
             <label className="text-xs font-medium text-zinc-400 block mb-1">Varsayılan Hal</label>
             <select
               value={form.default_state}
-              onChange={(e) => setForm({ ...form, default_state: e.target.value as 'raw' | 'cooked' })}
+              onChange={(e) =>
+                setForm({ ...form, default_state: e.target.value as 'raw' | 'cooked' })
+              }
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100"
             >
               <option value="raw">Çiğ / Paket Hali (100g)</option>
@@ -246,7 +262,7 @@ export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({ onClose, onCre
             <input
               type="number"
               step="any"
-              min={0}
+              min={0.1}
               placeholder="Örn: 30"
               value={form.unit_grams ?? ''}
               onChange={(e) =>
@@ -259,10 +275,13 @@ export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({ onClose, onCre
             <label className="text-[11px] text-zinc-400 block mb-1">Pişme Oranı</label>
             <input
               type="number"
-              step="0.05"
-              min={0.2}
+              step="any"
+              min={0.1}
+              max={15}
               value={form.cooked_weight_ratio ?? 1}
-              onChange={(e) => setForm({ ...form, cooked_weight_ratio: Number(e.target.value) || 1 })}
+              onChange={(e) =>
+                setForm({ ...form, cooked_weight_ratio: Number(e.target.value) || 1 })
+              }
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
@@ -273,8 +292,8 @@ export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({ onClose, onCre
           disabled={saving}
           className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-sm"
         >
-          <Plus className="w-4 h-4" />
-          {saving ? 'Kaydediliyor...' : 'Kataloğa Kaydet'}
+          {editFood ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+          {saving ? 'Kaydediliyor...' : editFood ? 'Değişiklikleri Kaydet' : 'Kataloğa Kaydet'}
         </button>
       </form>
     </div>

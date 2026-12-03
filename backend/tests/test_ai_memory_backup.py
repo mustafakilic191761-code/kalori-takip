@@ -13,7 +13,7 @@ def test_chat_memory_offline_fallback_feedback_and_lora_export(
     from app.services import ai_coach
 
     # Force deterministic offline RAG fallback so tests never depend on LLM latency
-    monkeypatch.setattr(ai_coach, "_call_llm", lambda *args, **kwargs: (None, "offline-rag"))
+    monkeypatch.setattr(ai_coach, "_call_llm", lambda *args, **kwargs: (None, "offline-rag", "mocked_offline"))
 
     # Add yesterday meal so live context knows what happened yesterday
     from datetime import date, timedelta
@@ -112,7 +112,7 @@ def test_backup_export_and_restore(client: TestClient) -> None:
     exported = client.get("/api/backup/export")
     assert exported.status_code == 200
     bundle = exported.json()
-    assert bundle["version"] == 1
+    assert bundle["version"] == 2
     assert len(bundle["data"]["weight_logs"]) == 1
     assert len(bundle["data"]["ai_memory"]) == 1
 

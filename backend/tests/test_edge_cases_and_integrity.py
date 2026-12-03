@@ -54,6 +54,10 @@ def test_whatif_edge_cases(client: TestClient) -> None:
     assert sim_fit["rebalance_suggestions"] == []
 
     # Case 2: Overshoot with NO planned meals -> provides next-day banking & walk equivalent
+    client.put(
+        "/api/profile",
+        json={"manual_macros": True, "target_calories": 2100, "target_protein_g": 170, "target_carbs_g": 210, "target_fat_g": 60},
+    )
     client.post(
         "/api/nutrition/entries",
         json={
@@ -109,9 +113,9 @@ def test_ai_connection_and_web_search_graceful_fallback(
     assert res_oai.json()["ok"] is False
 
     # Web search network failure must never crash /api/chat/send
-    monkeypatch.setattr(ai_coach, "_call_llm", lambda *args, **kwargs: (None, "offline-rag"))
-    monkeypatch.setattr(ai_coach, "search_live_sources", lambda *args, **kwargs: [])
-    monkeypatch.setattr(web_search, "search_europepmc", lambda *args, **kwargs: [])
+    monkeypatch.setattr(ai_coach, "_call_llm", lambda *args, **kwargs: (None, "offline-rag", "mock_offline"))
+    monkeypatch.setattr(ai_coach, "search_live_sources_with_meta", lambda *args, **kwargs: ([], "mock_net_err"))
+    monkeypatch.setattr(web_search, "search_europepmc", lambda *args, **kwargs: ([], "mock_err"))
 
     res_chat = client.post(
         "/api/chat/send",
@@ -173,15 +177,17 @@ def test_ollama_payload_includes_num_predict_and_keep_alive(monkeypatch) -> None
     settings = {
         "provider": "ollama",
         "ollama_url": "http://127.0.0.1:11434",
-        "ollama_model": "qwen2.5:7b",
-        "temperature": 0.65,
+        "ollama_model": "gemma3:4b",
+        "temperature": 0.35,
     }
-    text, model = _call_llm(settings, [{"role": "user", "content": "Merhaba"}], timeout=90.0)
+    text, model, err = _call_llm(settings, [{"role": "user", "content": "Merhaba"}], timeout=90.0)
     assert text == "Kısa ve net koç cevabı."
-    assert model == "ollama/qwen2.5:7b"
+    assert model == "ollama/gemma3:4b"
+    assert err is None
     assert captured[-1]["keep_alive"] == "15m"
-    assert captured[-1]["options"]["num_predict"] == 450
+    assert captured[-1]["options"]["num_ctx"] == 8192
+    assert captured[-1]["options"]["num_predict"] == 800
 
-    _call_llm(settings, [{"role": "user", "content": "What-if"}], timeout=25.0, max_tokens=180)
-    assert captured[-1]["options"]["num_predict"] == 180
+    _call_llm(settings, [{"role": "user", "content": "What-if"}], timeout=25.0, max_tokens=280)
+    assert captured[-1]["options"]["num_predict"] == 280
 

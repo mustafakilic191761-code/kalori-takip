@@ -1,0 +1,40 @@
+# Git & IDE
+.git
+.gitignore
+.vscode
+.idea
+*.log
+
+# Python virtual environments & caches
+.venv
+venv
+backend/.venv
+backend/venv
+**/__pycache__
+*.py[cod]
+*$py.class
+.pytest_cache
+.mypy_cache
+.ruff_cache
+backend/tests
+
+# Node / Frontend build artifacts (rebuilt cleanly in Stage 1)
+frontend/node_modules
+frontend/dist
+frontend/.vite
+
+# Local runtime DB & secrets (never bake into image!)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+data/*.jsonl
+.env
+.env.*
+
+# Local Windows helper scripts & docs not needed inside container
+baslat.bat
+scripts
+docs
+AGENTS.md
+GEMINI.md

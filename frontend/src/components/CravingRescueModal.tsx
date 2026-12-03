@@ -3,6 +3,7 @@ import { Bot, Loader2, Sparkles, X, Zap } from 'lucide-react';
 import type { CravingRescueResponse } from '../types/api';
 import { api } from '../lib/api';
 import { fmtNum } from '../lib/format';
+import { useModalBehavior } from '../lib/useModal';
 
 interface CravingRescueModalProps {
   date: string;
@@ -15,6 +16,7 @@ export const CravingRescueModal: React.FC<CravingRescueModalProps> = ({
   onClose,
   onAskCoach,
 }) => {
+  useModalBehavior(true, onClose);
   const [data, setData] = useState<CravingRescueResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -41,7 +43,7 @@ export const CravingRescueModal: React.FC<CravingRescueModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full sm:max-w-xl bg-[#121216] border border-amber-500/30 rounded-t-3xl sm:rounded-2xl p-5 safe-bottom max-h-[92vh] overflow-y-auto shadow-2xl">
+      <div className="relative w-full sm:max-w-xl bg-[#121216] border border-amber-500/30 rounded-t-3xl sm:rounded-2xl p-5 safe-bottom max-h-[92dvh] overflow-y-auto shadow-2xl">
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">

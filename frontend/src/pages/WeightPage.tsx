@@ -26,11 +26,17 @@ import { fmtDateTr, fmtNum, fmtShortDate, fmtSigned } from '../lib/format';
 
 interface WeightPageProps {
   profile: Profile | null;
+  onProfileRefresh: () => void;
   onAskCoach: (prompt: string) => void;
   onToast: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
-export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onToast }) => {
+export const WeightPage: React.FC<WeightPageProps> = ({
+  profile,
+  onProfileRefresh,
+  onAskCoach,
+  onToast,
+}) => {
   const [data, setData] = useState<WeightSummaryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [days, setDays] = useState(60);
@@ -45,21 +51,22 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
     try {
       const res = await api.getWeightSummary(days);
       setData(res);
-      if (!weightKg && res.latest_weight) {
-        setWeightKg(String(res.latest_weight));
-      } else if (!weightKg && profile?.current_weight_kg) {
-        setWeightKg(String(profile.current_weight_kg));
-      }
+      setWeightKg((prev) => {
+        if (prev) return prev;
+        if (res.latest_weight) return String(res.latest_weight);
+        if (profile?.current_weight_kg) return String(profile.current_weight_kg);
+        return '';
+      });
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Tartı verileri yüklenemedi.');
     } finally {
       setLoading(false);
     }
-  }, [days, onToast, profile?.current_weight_kg, weightKg]);
+  }, [days, onToast, profile?.current_weight_kg]);
 
   useEffect(() => {
     loadWeight();
-  }, [days]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loadWeight]);
 
   const handleLog = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,6 +81,7 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
       setNotes('');
       onToast('success', `${fmtNum(val, 1)} kg tartı kaydedildi.`);
       await loadWeight();
+      onProfileRefresh();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Tartı kaydedilemedi.');
     } finally {
@@ -86,6 +94,7 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
       await api.deleteWeight(id);
       onToast('info', 'Tartı kaydı silindi.');
       await loadWeight();
+      onProfileRefresh();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Kayıt silinemedi.');
     }
@@ -148,8 +157,9 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
                 step="0.1"
                 min={30}
                 max={250}
+                inputMode="decimal"
                 required
-                placeholder="81.4"
+                placeholder="76.0"
                 value={weightKg}
                 onChange={(e) => setWeightKg(e.target.value)}
                 className="w-full rounded-xl bg-zinc-950 border border-emerald-500/40 px-3.5 py-2.5 pr-10 text-base font-extrabold text-emerald-300 tabular-nums focus:outline-none focus:border-emerald-400"
@@ -272,7 +282,7 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
                       stroke="#71717a"
                       fontSize={11}
                       domain={['dataMin - 1', 'dataMax + 1']}
-                      tickFormatter={(v) => `${v}kg`}
+                      tickFormatter={(v) => `${Number(v).toFixed(1)}kg`}
                     />
                     <Tooltip
                       contentStyle={{
@@ -285,10 +295,11 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
                     {targetWeight && (
                       <ReferenceLine
                         y={targetWeight}
+                        ifOverflow="extendDomain"
                         stroke="#f59e0b"
                         strokeDasharray="6 4"
                         label={{
-                          value: `Hedef ${targetWeight}kg`,
+                          value: `Hedef ${fmtNum(targetWeight, 1)}kg`,
                           fill: '#fbbf24',
                           fontSize: 11,
                           position: 'insideTopRight',
@@ -302,7 +313,7 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
                       stroke="#71717a"
                       strokeWidth={1.5}
                       strokeDasharray="3 4"
-                      dot={{ r: 3.5, fill: '#06b6d4', stroke: '#09090b', strokeWidth: 1.5 }}
+                      dot={{ r: 4, fill: '#06b6d4', stroke: '#09090b', strokeWidth: 1.5 }}
                     />
                     <Line
                       type="monotone"
@@ -310,7 +321,7 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
                       name="7 Günlük Ortalama (kg)"
                       stroke="#10b981"
                       strokeWidth={3.5}
-                      dot={false}
+                      dot={chartData.length <= 1 ? { r: 5, fill: '#10b981' } : false}
                       activeDot={{ r: 6, fill: '#34d399' }}
                     />
                   </ComposedChart>
@@ -329,7 +340,9 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
                 </h3>
                 <button
                   onClick={() =>
-                    onAskCoach('Son günlerdeki tartı dalgalanmalarım ve su tutumum hakkında ne düşünüyorsun?')
+                    onAskCoach(
+                      'Son günlerdeki tartı dalgalanmalarım ve su tutumum hakkında ne düşünüyorsun?'
+                    )
                   }
                   className="text-[11px] font-bold text-emerald-300 hover:underline flex items-center gap-1"
                 >
@@ -415,11 +428,16 @@ export const WeightPage: React.FC<WeightPageProps> = ({ profile, onAskCoach, onT
                           )}
                           {log.water_flag && (
                             <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-bold">
-                              💧 {typeof log.water_flag === 'string' ? log.water_flag : 'Olası Su Tutumu'}
+                              💧{' '}
+                              {typeof log.water_flag === 'string'
+                                ? log.water_flag
+                                : 'Olası Su Tutumu'}
                             </span>
                           )}
                         </div>
-                        {log.notes && <p className="text-[11px] text-zinc-400 mt-0.5">{log.notes}</p>}
+                        {log.notes && (
+                          <p className="text-[11px] text-zinc-400 mt-0.5">{log.notes}</p>
+                        )}
                       </div>
                       <button
                         onClick={() => handleDelete(log.id)}

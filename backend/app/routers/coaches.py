@@ -1,20 +1,21 @@
-"""Turkish athletes & coaches comparative library endpoints."""
+"""Turkish athletes & coaches comparative library endpoints (shared catalog, requires auth)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.db import get_conn
 from app.seed_coaches import TOPIC_META
+from app.services.auth_service import get_current_user
 from app.utils import matches_tr_query, normalize_tr
 
 router = APIRouter(prefix="/api/coaches", tags=["coaches"])
 
 
 @router.get("/topics")
-def list_topics() -> list[dict[str, str]]:
+def list_topics(_current_user: dict[str, Any] = Depends(get_current_user)) -> list[dict[str, str]]:
     return [
         {
             "topic": key,
@@ -26,7 +27,10 @@ def list_topics() -> list[dict[str, str]]:
 
 
 @router.get("/compare")
-def compare_coaches(topic: str = Query(default="fasted_cardio")) -> dict[str, Any]:
+def compare_coaches(
+    topic: str = Query(default="fasted_cardio"),
+    _current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
     if topic not in TOPIC_META:
         raise HTTPException(
             status_code=400,
@@ -59,6 +63,7 @@ def list_coaches(
     q: str = Query(default=""),
     school: str = Query(default=""),
     topic: str = Query(default=""),
+    _current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     with get_conn() as conn:
         coaches = conn.execute("SELECT * FROM coaches ORDER BY id ASC").fetchall()

@@ -11,7 +11,7 @@ def test_exercises_workouts_comparisons_and_pre_workout_fuel(
     # Ensure offline fast deterministic analysis in unit tests
     from app.services import ai_coach
 
-    monkeypatch.setattr(ai_coach, "_call_llm", lambda *args, **kwargs: (None, "offline-rag"))
+    monkeypatch.setattr(ai_coach, "_call_llm", lambda *args, **kwargs: (None, "offline-rag", "mock_offline"))
 
     # 1. Exercise catalog >= 55 + Turkish/English search + custom exercise
     exercises = client.get("/api/exercises").json()

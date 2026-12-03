@@ -1,89 +1,143 @@
-"""Weight tracking, 7-day rolling average, water retention analysis, and 10-14d plateau detector."""
+"""Per-user weight tracking, 7-day rolling average, O(1)-query water retention & 10-14d plateau detector."""
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
 from app.services.nutrition_service import get_profile_dict
-from app.utils import now_iso, r1, r2, today_iso
+from app.utils import now_iso, r1, r2
 
 
 def log_weight(
-    conn: sqlite3.Connection, log_date: str, weight_kg: float, notes: str = ""
+    conn: Any, user_id: int, log_date: str, weight_kg: float, notes: str = ""
 ) -> dict[str, Any]:
     now = now_iso()
     conn.execute(
         """
-        INSERT INTO weight_logs (date, weight_kg, notes, created_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(date) DO UPDATE SET
+        INSERT INTO weight_logs (user_id, date, weight_kg, notes, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, date) DO UPDATE SET
             weight_kg = excluded.weight_kg,
             notes = excluded.notes
         """,
-        (log_date, round(float(weight_kg), 2), notes or "", now),
+        (user_id, log_date, round(float(weight_kg), 2), notes or "", now),
     )
 
-    # Keep profile.current_weight_kg aligned if this is the latest weight log
     latest = conn.execute(
-        "SELECT date, weight_kg FROM weight_logs ORDER BY date DESC LIMIT 1"
+        "SELECT date, weight_kg FROM weight_logs WHERE user_id = ? ORDER BY date DESC LIMIT 1",
+        (user_id,),
     ).fetchone()
     if latest and latest["date"] == log_date:
         conn.execute(
-            "UPDATE profile SET current_weight_kg = ?, updated_at = ? WHERE id = 1",
-            (round(float(weight_kg), 2), now),
+            "UPDATE profiles SET current_weight_kg = ?, updated_at = ? WHERE user_id = ?",
+            (round(float(weight_kg), 2), now, user_id),
         )
 
-    row = conn.execute("SELECT * FROM weight_logs WHERE date = ?", (log_date,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM weight_logs WHERE user_id = ? AND date = ?",
+        (user_id, log_date),
+    ).fetchone()
     return dict(row)
 
 
-def _get_day_water_triggers(conn: sqlite3.Connection, target_date: str, target_carbs: float) -> list[str]:
-    """Check same day and previous day for high sodium, high carbs, or short sleep."""
+def sync_profile_weight_from_logs(conn: Any, user_id: int) -> None:
+    """Re-sync profiles.current_weight_kg to this user's latest remaining weight_logs row."""
+    latest = conn.execute(
+        "SELECT weight_kg FROM weight_logs WHERE user_id = ? ORDER BY date DESC LIMIT 1",
+        (user_id,),
+    ).fetchone()
+    if latest is not None:
+        conn.execute(
+            "UPDATE profiles SET current_weight_kg = ?, updated_at = ? WHERE user_id = ?",
+            (round(float(latest["weight_kg"]), 2), now_iso(), user_id),
+        )
+
+
+def _bulk_load_triggers_maps(
+    conn: Any, user_id: int
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, float]]]:
+    """Load daily_metrics and per-day eaten carbs/sodium for user_id in 2 bulk SQL queries."""
+    metrics_map: dict[str, dict[str, Any]] = {}
+    for m in conn.execute(
+        "SELECT date, salt_level, sleep_hours, stress_level FROM daily_metrics WHERE user_id = ?",
+        (user_id,),
+    ).fetchall():
+        metrics_map[m["date"]] = {
+            "salt_level": m["salt_level"] or "normal",
+            "sleep_hours": m["sleep_hours"],
+            "stress_level": m["stress_level"],
+        }
+
+    nutrition_map: dict[str, dict[str, float]] = {}
+    for n in conn.execute(
+        """
+        SELECT date, COALESCE(SUM(carbs_g), 0) AS carbs, COALESCE(SUM(sodium_mg), 0) AS sodium
+        FROM nutrition_entries
+        WHERE user_id = ? AND status = 'eaten'
+        GROUP BY date
+        """,
+        (user_id,),
+    ).fetchall():
+        nutrition_map[n["date"]] = {
+            "carbs": float(n["carbs"] or 0.0),
+            "sodium": float(n["sodium"] or 0.0),
+        }
+
+    return metrics_map, nutrition_map
+
+
+def _triggers_for_date(
+    target_date: str,
+    target_carbs: float,
+    metrics_map: dict[str, dict[str, Any]],
+    nutrition_map: dict[str, dict[str, float]],
+) -> list[str]:
     dt = date.fromisoformat(target_date)
     prev = (dt - timedelta(days=1)).isoformat()
     triggers: list[str] = []
 
-    m_rows = conn.execute(
-        "SELECT * FROM daily_metrics WHERE date IN (?, ?)", (prev, target_date)
-    ).fetchall()
-    for m in m_rows:
-        if (m["salt_level"] or "normal") == "high":
+    for d_key in (prev, target_date):
+        m = metrics_map.get(d_key)
+        if not m:
+            continue
+        if m["salt_level"] == "high":
             triggers.append("yüksek tuz/sodyum")
         if m["sleep_hours"] is not None and float(m["sleep_hours"]) < 6.0:
             triggers.append(f"kısa uyku ({r1(m['sleep_hours'])} saat)")
         if m["stress_level"] is not None and int(m["stress_level"]) >= 4:
             triggers.append("yüksek stres/kortizol")
 
-    n_row = conn.execute(
-        """
-        SELECT COALESCE(SUM(carbs_g), 0) AS carbs, COALESCE(SUM(sodium_mg), 0) AS sodium
-        FROM nutrition_entries
-        WHERE date = ? AND status = 'eaten'
-        """,
-        (prev,),
-    ).fetchone()
-    if n_row:
-        if float(n_row["carbs"]) > max(target_carbs * 1.2, target_carbs + 50):
-            triggers.append(f"dün yüksek karbonhidrat ({round(n_row['carbs'])}g → glikojen suyu)")
-        if float(n_row["sodium"]) >= 3200:
-            triggers.append(f"dün yüksek sodyum ({round(n_row['sodium'])} mg)")
+    n = nutrition_map.get(prev)
+    if n:
+        if n["carbs"] > max(target_carbs * 1.2, target_carbs + 50):
+            triggers.append(f"dün yüksek karbonhidrat ({round(n['carbs'])}g → glikojen suyu)")
+        if n["sodium"] >= 3200:
+            triggers.append(f"dün yüksek sodyum ({round(n['sodium'])} mg)")
 
-    # Deduplicate preserving order
     return list(dict.fromkeys(triggers))
 
 
-def get_weight_analytics(conn: sqlite3.Connection, days: int = 60) -> dict[str, Any]:
-    profile = get_profile_dict(conn)
+def get_weight_analytics(
+    conn: Any,
+    user_id: int,
+    days: int = 60,
+    as_of_date: str | None = None,
+) -> dict[str, Any]:
+    profile = get_profile_dict(conn, user_id)
     target_carbs = float(profile["target_carbs_g"] or 200)
     target_weight = float(profile["target_weight_kg"] or 74.0)
 
-    cutoff = (date.today() - timedelta(days=max(days, 1) + 7)).isoformat()
-    # Fetch all logs if days is large or fetch window + 7d buffer for accurate rolling avg
-    all_rows = conn.execute(
-        "SELECT * FROM weight_logs ORDER BY date ASC"
-    ).fetchall()
+    if as_of_date is not None:
+        all_rows = conn.execute(
+            "SELECT * FROM weight_logs WHERE user_id = ? AND date <= ? ORDER BY date ASC",
+            (user_id, as_of_date),
+        ).fetchall()
+    else:
+        all_rows = conn.execute(
+            "SELECT * FROM weight_logs WHERE user_id = ? ORDER BY date ASC",
+            (user_id,),
+        ).fetchall()
 
     if not all_rows:
         return {
@@ -103,7 +157,8 @@ def get_weight_analytics(conn: sqlite3.Connection, days: int = 60) -> dict[str, 
             ),
         }
 
-    # Build full rolling 7d average timeline
+    metrics_map, nutrition_map = _bulk_load_triggers_maps(conn, user_id)
+
     enriched: list[dict[str, Any]] = []
     parsed_dates = [date.fromisoformat(r["date"]) for r in all_rows]
     weights = [float(r["weight_kg"]) for r in all_rows]
@@ -118,7 +173,7 @@ def get_weight_analytics(conn: sqlite3.Connection, days: int = 60) -> dict[str, 
 
         prev_delta = weights[i] - weights[i - 1] if i > 0 else 0.0
         avg_delta = weights[i] - avg_7
-        triggers = _get_day_water_triggers(conn, r["date"], target_carbs)
+        triggers = _triggers_for_date(r["date"], target_carbs, metrics_map, nutrition_map)
         if i == len(all_rows) - 1:
             latest_triggers = triggers
 
@@ -139,9 +194,9 @@ def get_weight_analytics(conn: sqlite3.Connection, days: int = 60) -> dict[str, 
             }
         )
 
-    # Filter returned logs to requested `days` window relative to latest date (or today)
     latest_dt = parsed_dates[-1]
-    display_cutoff = (min(date.today(), latest_dt) - timedelta(days=max(days, 1))).isoformat()
+    ref_end_dt = date.fromisoformat(as_of_date) if as_of_date else min(date.today(), latest_dt)
+    display_cutoff = (ref_end_dt - timedelta(days=max(days, 1))).isoformat()
     visible_logs = [item for item in enriched if item["date"] >= display_cutoff]
     if not visible_logs:
         visible_logs = enriched[-days:]
@@ -180,7 +235,6 @@ def get_weight_analytics(conn: sqlite3.Connection, days: int = 60) -> dict[str, 
         if total_days >= 3:
             weekly_rate_kg = r2(((latest_avg - enriched[0]["rolling_7d_avg"]) / total_days) * 7.0)
 
-    # Plateau detection (10–14 days of flat/rising 7d rolling average while cutting)
     plateau_detected = False
     plateau_days = 0
     plateau_reason = ""
@@ -188,7 +242,6 @@ def get_weight_analytics(conn: sqlite3.Connection, days: int = 60) -> dict[str, 
 
     is_cutting_goal = float(profile["weekly_loss_target_kg"] or 0) > 0 and latest_weight > target_weight + 0.5
     if is_cutting_goal and len(enriched) >= 5:
-        # Check span of at least 10 days back from latest
         anchor_idx = None
         for idx in range(len(enriched) - 1, -1, -1):
             diff = (latest_dt - parsed_dates[idx]).days
@@ -197,7 +250,6 @@ def get_weight_analytics(conn: sqlite3.Connection, days: int = 60) -> dict[str, 
                 break
         if anchor_idx is not None:
             span_days = (latest_dt - parsed_dates[anchor_idx]).days
-            # Ensure enough logs inside that window
             window_count = len(enriched) - anchor_idx
             avg_change = latest_avg - enriched[anchor_idx]["rolling_7d_avg"]
             if window_count >= 5 and avg_change >= -0.15:
@@ -221,7 +273,6 @@ def get_weight_analytics(conn: sqlite3.Connection, days: int = 60) -> dict[str, 
                     "Ölçümler ve adımlar 4-5 gün daha kusursuz olduğu halde ortalama düşmezse günlük hedeften 100–150 kcal (karb/yağ) revize et veya 8+ haftadır kesimdeysen 2 günlük bakım kalorili temiz refeed düşün.",
                 ]
 
-    # Water retention analysis text
     prev_delta_latest = r2(weights[-1] - weights[-2]) if len(weights) >= 2 else 0.0
     if latest_entry["water_flag"]:
         reason_str = (

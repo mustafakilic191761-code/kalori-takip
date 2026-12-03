@@ -102,17 +102,18 @@ def seed_exercises(conn: sqlite3.Connection) -> int:
         for row in conn.execute("SELECT name FROM exercises WHERE is_custom = 0").fetchall()
     }
     now = now_iso()
-    inserted = 0
+    batch: list[tuple] = []
     for name, muscle_group, equipment, aliases in SEED_EXERCISES:
         if name in existing_names:
             continue
         search_norm = normalize_tr(f"{name} {muscle_group} {equipment} {aliases}")
-        conn.execute(
+        batch.append((name, muscle_group, equipment, search_norm, now))
+    if batch:
+        conn.executemany(
             """
             INSERT INTO exercises (name, muscle_group, equipment, is_custom, search_norm, created_at)
             VALUES (?, ?, ?, 0, ?, ?)
             """,
-            (name, muscle_group, equipment, search_norm, now),
+            batch,
         )
-        inserted += 1
-    return existing_count + inserted
+    return existing_count + len(batch)
