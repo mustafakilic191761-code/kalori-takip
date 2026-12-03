@@ -1,0 +1,366 @@
+"""Pydantic v2 request and response schemas matching GEMINI.md API contract."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+# ---------- 3.1 Health ----------
+class HealthResponse(BaseModel):
+    status: str = "ok"
+    db_ok: bool = True
+    ai_provider: str = "ollama"
+    ollama_connected: bool = False
+    ollama_model: str = "qwen2.5:7b"
+    available_models: list[str] = Field(default_factory=list)
+    local_network_urls: list[str] = Field(default_factory=list)
+
+
+# ---------- 3.2 Profile ----------
+class ProfileBase(BaseModel):
+    name: str = "Mustafa"
+    age: int = Field(default=22, ge=12, le=100)
+    gender: Literal["male", "female", "other"] = "male"
+    height_cm: float = Field(default=178.0, ge=100, le=240)
+    current_weight_kg: float = Field(default=82.0, ge=30, le=250)
+    target_weight_kg: float = Field(default=74.0, ge=30, le=250)
+    weekly_loss_target_kg: float = Field(default=0.6, ge=-1.5, le=2.0)
+    activity_level: Literal["sedentary", "light", "moderate", "active", "very_active"] = "moderate"
+    training_days_per_week: int = Field(default=5, ge=0, le=14)
+    daily_step_goal: int = Field(default=10000, ge=1000, le=40000)
+    meal_pattern: str = "3_ogun"
+    supplements: str = "Kreatin, Whey"
+    allergies: str = ""
+    manual_macros: bool = False
+    onboarding_completed: bool = False
+    target_calories: int | None = None
+    target_protein_g: int | None = None
+    target_carbs_g: int | None = None
+    target_fat_g: int | None = None
+    target_fiber_g: int | None = None
+    target_water_ml: int | None = None
+
+
+class ProfileUpdate(BaseModel):
+    name: str | None = None
+    age: int | None = Field(default=None, ge=12, le=100)
+    gender: Literal["male", "female", "other"] | None = None
+    height_cm: float | None = Field(default=None, ge=100, le=240)
+    current_weight_kg: float | None = Field(default=None, ge=30, le=250)
+    target_weight_kg: float | None = Field(default=None, ge=30, le=250)
+    weekly_loss_target_kg: float | None = Field(default=None, ge=-1.5, le=2.0)
+    activity_level: Literal["sedentary", "light", "moderate", "active", "very_active"] | None = None
+    training_days_per_week: int | None = Field(default=None, ge=0, le=14)
+    daily_step_goal: int | None = Field(default=None, ge=1000, le=40000)
+    meal_pattern: str | None = None
+    supplements: str | None = None
+    allergies: str | None = None
+    manual_macros: bool | None = None
+    onboarding_completed: bool | None = None
+    target_calories: int | None = Field(default=None, ge=800, le=10000)
+    target_protein_g: int | None = Field(default=None, ge=20, le=500)
+    target_carbs_g: int | None = Field(default=None, ge=0, le=1200)
+    target_fat_g: int | None = Field(default=None, ge=15, le=300)
+    target_fiber_g: int | None = Field(default=None, ge=5, le=120)
+    target_water_ml: int | None = Field(default=None, ge=1000, le=10000)
+
+
+class ProfileResponse(BaseModel):
+    id: int = 1
+    name: str
+    age: int
+    gender: str
+    height_cm: float
+    current_weight_kg: float
+    target_weight_kg: float
+    weekly_loss_target_kg: float
+    activity_level: str
+    training_days_per_week: int
+    daily_step_goal: int
+    meal_pattern: str
+    supplements: str
+    allergies: str
+    bmr: int
+    tdee: int
+    target_calories: int
+    target_protein_g: int
+    target_carbs_g: int
+    target_fat_g: int
+    target_fiber_g: int
+    target_water_ml: int
+    manual_macros: bool
+    onboarding_completed: bool
+
+
+# ---------- 3.3 Foods ----------
+class FoodCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    brand: str | None = ""
+    market_tag: str | None = "Genel"
+    category: str | None = "Genel"
+    is_custom: bool = True
+    is_favorite: bool = False
+    calories_per_100g: float = Field(..., ge=0, le=1000)
+    protein_per_100g: float = Field(default=0.0, ge=0, le=100)
+    carbs_per_100g: float = Field(default=0.0, ge=0, le=100)
+    fat_per_100g: float = Field(default=0.0, ge=0, le=100)
+    fiber_per_100g: float | None = Field(default=0.0, ge=0, le=100)
+    sodium_mg_per_100g: float | None = Field(default=0.0, ge=0, le=50000)
+    default_state: Literal["raw", "cooked"] | None = "raw"
+    cooked_weight_ratio: float | None = Field(default=1.0, gt=0.05, le=10.0)
+    unit_name: str | None = "porsiyon"
+    unit_grams: float | None = Field(default=100.0, gt=0, le=5000)
+
+
+class FoodUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    brand: str | None = None
+    market_tag: str | None = None
+    category: str | None = None
+    is_favorite: bool | None = None
+    calories_per_100g: float | None = Field(default=None, ge=0, le=1000)
+    protein_per_100g: float | None = Field(default=None, ge=0, le=100)
+    carbs_per_100g: float | None = Field(default=None, ge=0, le=100)
+    fat_per_100g: float | None = Field(default=None, ge=0, le=100)
+    fiber_per_100g: float | None = Field(default=None, ge=0, le=100)
+    sodium_mg_per_100g: float | None = Field(default=None, ge=0, le=50000)
+    default_state: Literal["raw", "cooked"] | None = None
+    cooked_weight_ratio: float | None = Field(default=None, gt=0.05, le=10.0)
+    unit_name: str | None = None
+    unit_grams: float | None = Field(default=None, gt=0, le=5000)
+
+
+class FoodResponse(BaseModel):
+    id: int
+    name: str
+    brand: str
+    market_tag: str
+    category: str
+    is_custom: bool
+    is_favorite: bool
+    calories_per_100g: float
+    protein_per_100g: float
+    carbs_per_100g: float
+    fat_per_100g: float
+    fiber_per_100g: float
+    sodium_mg_per_100g: float
+    default_state: str
+    cooked_weight_ratio: float
+    unit_name: str
+    unit_grams: float
+
+
+# ---------- 3.4 Nutrition & Templates ----------
+MealType = Literal[
+    "kahvalti",
+    "ogle",
+    "aksam",
+    "ara_ogun",
+    "antrenman_oncesi",
+    "antrenman_sonrasi",
+]
+
+
+class NutritionEntryCreate(BaseModel):
+    date: str
+    meal_type: str = "ogle"
+    status: Literal["planned", "eaten"] = "eaten"
+    food_id: int | None = None
+    custom_name: str | None = None
+    grams: float | None = Field(default=None, gt=0, le=10000)
+    state: Literal["raw", "cooked"] | None = None
+    unit_count: float | None = Field(default=None, gt=0, le=200)
+    calories: float | None = Field(default=None, ge=0)
+    protein_g: float | None = Field(default=None, ge=0)
+    carbs_g: float | None = Field(default=None, ge=0)
+    fat_g: float | None = Field(default=None, ge=0)
+    fiber_g: float | None = Field(default=None, ge=0)
+    sodium_mg: float | None = Field(default=None, ge=0)
+    logged_at: str | None = None
+    notes: str | None = ""
+
+
+class NutritionEntryPatch(BaseModel):
+    status: Literal["planned", "eaten"] | None = None
+    grams: float | None = Field(default=None, gt=0, le=10000)
+    state: Literal["raw", "cooked"] | None = None
+    unit_count: float | None = None
+    meal_type: str | None = None
+    logged_at: str | None = None
+    notes: str | None = None
+
+
+class CopyYesterdayRequest(BaseModel):
+    target_date: str
+    as_status: Literal["planned", "eaten"] = "planned"
+
+
+class DailyMetricsUpdate(BaseModel):
+    date: str
+    water_ml: int | None = Field(default=None, ge=0, le=20000)
+    steps: int | None = Field(default=None, ge=0, le=100000)
+    sleep_hours: float | None = Field(default=None, ge=0, le=24)
+    sleep_quality: int | None = Field(default=None, ge=1, le=5)
+    salt_level: Literal["low", "normal", "high"] | None = None
+    stress_level: int | None = Field(default=None, ge=1, le=5)
+    notes: str | None = None
+
+
+class TemplateItemInput(BaseModel):
+    food_id: int
+    grams: float = Field(..., gt=0, le=5000)
+    state: Literal["raw", "cooked"] = "raw"
+
+
+class TemplateCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=150)
+    meal_type: str = "ogle"
+    items: list[TemplateItemInput] = Field(..., min_length=1)
+
+
+class TemplateApplyRequest(BaseModel):
+    date: str
+    status: Literal["planned", "eaten"] = "planned"
+    meal_type: str | None = None
+
+
+# ---------- 3.5 What-If ----------
+class WhatIfSimulateRequest(BaseModel):
+    date: str
+    food_id: int | None = None
+    custom_name: str | None = None
+    grams: float | None = Field(default=None, gt=0, le=5000)
+    unit_count: float | None = Field(default=None, gt=0, le=100)
+    state: Literal["raw", "cooked"] | None = None
+    custom_calories: float | None = Field(default=None, ge=0)
+    custom_protein_g: float | None = Field(default=None, ge=0)
+    custom_carbs_g: float | None = Field(default=None, ge=0)
+    custom_fat_g: float | None = Field(default=None, ge=0)
+    custom_sodium_mg: float | None = Field(default=None, ge=0)
+    include_ai_comment: bool = True
+
+
+class WhatIfExtraEntry(BaseModel):
+    food_id: int | None = None
+    custom_name: str | None = None
+    grams: float = Field(default=100.0, gt=0, le=5000)
+    meal_type: str = "ara_ogun"
+    state: Literal["raw", "cooked"] | None = None
+    calories: float | None = Field(default=None, ge=0)
+    protein_g: float | None = Field(default=None, ge=0)
+    carbs_g: float | None = Field(default=None, ge=0)
+    fat_g: float | None = Field(default=None, ge=0)
+    sodium_mg: float | None = Field(default=None, ge=0)
+    notes: str = ""
+
+
+class WhatIfAdjustment(BaseModel):
+    entry_id: int
+    new_grams: float = Field(..., ge=0, le=5000)
+
+
+class WhatIfApplyRequest(BaseModel):
+    date: str
+    extra_entry: WhatIfExtraEntry
+    adjustments: list[WhatIfAdjustment] = Field(default_factory=list)
+
+
+# ---------- 3.6 Weight ----------
+class WeightLogCreate(BaseModel):
+    date: str
+    weight_kg: float = Field(..., gt=25, le=300)
+    notes: str | None = ""
+
+
+# ---------- 3.7 Workouts ----------
+class ExerciseCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=150)
+    muscle_group: str = Field(..., min_length=1, max_length=80)
+    equipment: str | None = "Serbest Ağırlık"
+
+
+class WorkoutSetInput(BaseModel):
+    exercise_id: int | None = None
+    exercise_name: str | None = None
+    set_number: int = Field(default=1, ge=1, le=50)
+    weight_kg: float = Field(default=0.0, ge=0, le=1000)
+    reps: int = Field(default=0, ge=0, le=500)
+    rpe: float | None = Field(default=None, ge=1, le=10)
+    is_warmup: bool = False
+    notes: str | None = ""
+
+
+class CardioLogInput(BaseModel):
+    cardio_type: str = "Eğimli Yürüyüş"
+    duration_min: int = Field(..., ge=1, le=600)
+    fasted: bool = False
+    distance_km: float | None = Field(default=None, ge=0, le=200)
+    kcal_est: float | None = Field(default=None, ge=0, le=5000)
+    notes: str | None = ""
+
+
+class WorkoutCreate(BaseModel):
+    date: str
+    start_time: str | None = "17:30"
+    title: str = "Antrenman"
+    duration_min: int = Field(default=60, ge=1, le=600)
+    energy_score: int | None = Field(default=None, ge=1, le=5)
+    sleep_hours: float | None = Field(default=None, ge=0, le=24)
+    notes: str | None = ""
+    sets: list[WorkoutSetInput] = Field(default_factory=list)
+    cardio: list[CardioLogInput] = Field(default_factory=list)
+
+
+# ---------- 3.9 Chat, Memory, AI Settings, Feedback ----------
+class ChatSessionCreate(BaseModel):
+    title: str | None = None
+
+
+class ChatSendRequest(BaseModel):
+    session_id: int | None = None
+    message: str = Field(..., min_length=1, max_length=6000)
+    use_web_search: bool = False
+    context_mode: Literal["general", "whatif", "workout", "craving"] = "general"
+    workout_id: int | None = None
+
+
+class MemoryCreate(BaseModel):
+    category: str = "genel"
+    fact: str = Field(..., min_length=2, max_length=600)
+    source: str = "manual"
+
+
+class MessageFeedbackRequest(BaseModel):
+    rating: Literal[1, -1]
+    ideal_response: str = ""
+
+
+class AISettingsUpdate(BaseModel):
+    provider: Literal["ollama", "openai_compat", "gemini"] | None = None
+    ollama_url: str | None = None
+    ollama_model: str | None = None
+    api_base_url: str | None = None
+    api_key: str | None = None
+    api_model: str | None = None
+    tone: Literal["samimi", "dengeli", "akademik"] | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=1.5)
+    enable_auto_web_search: bool | None = None
+    coach_persona_notes: str | None = None
+
+
+class AITestConnectionRequest(BaseModel):
+    provider: Literal["ollama", "openai_compat", "gemini"] | None = None
+    ollama_url: str | None = None
+    ollama_model: str | None = None
+    api_base_url: str | None = None
+    api_key: str | None = None
+    api_model: str | None = None
+
+
+# ---------- 3.10 Backup ----------
+class BackupImportPayload(BaseModel):
+    version: int = 1
+    exported_at: str | None = None
+    data: dict[str, Any]

@@ -1,0 +1,533 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BookmarkPlus,
+  Check,
+  Layers,
+  Loader2,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  Utensils,
+} from 'lucide-react';
+import type {
+  EntryStatus,
+  Food,
+  MealTemplate,
+  MealType,
+  NutritionDayResponse,
+} from '../types/api';
+import { api } from '../lib/api';
+import { MEAL_LABELS, MEAL_ORDER, fmtDateTr, fmtNum } from '../lib/format';
+import { AddFoodModal } from '../components/AddFoodModal';
+import { CustomFoodModal } from '../components/CustomFoodModal';
+
+interface NutritionPageProps {
+  selectedDate: string;
+  initialMealType?: MealType;
+  onToast: (type: 'success' | 'error' | 'info', msg: string) => void;
+}
+
+const MARKET_FILTERS = ['Tümü', 'BİM', 'A101', 'Migros', 'CarrefourSA', 'Ev Yemeği', 'Dışarıda'];
+
+export const NutritionPage: React.FC<NutritionPageProps> = ({
+  selectedDate,
+  initialMealType = 'ogle',
+  onToast,
+}) => {
+  const [subTab, setSubTab] = useState<'catalog' | 'templates'>('catalog');
+  const [foods, setFoods] = useState<Food[]>([]);
+  const [loadingFoods, setLoadingFoods] = useState(true);
+  const [query, setQuery] = useState('');
+  const [market, setMarket] = useState('Tümü');
+  const [category, setCategory] = useState('');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+
+  const [selectedFood, setSelectedFood] = useState<Food | null>(null);
+  const [customModalOpen, setCustomModalOpen] = useState(false);
+
+  const [templates, setTemplates] = useState<MealTemplate[]>([]);
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
+  const [dayData, setDayData] = useState<NutritionDayResponse | null>(null);
+  const [newTplName, setNewTplName] = useState('');
+  const [sourceMealType, setSourceMealType] = useState<MealType>(initialMealType);
+
+  const loadFoods = useCallback(async () => {
+    setLoadingFoods(true);
+    try {
+      const list = await api.getFoods({
+        q: query.trim() || undefined,
+        market: market === 'Tümü' ? undefined : market,
+        category: category || undefined,
+        favorites_only: favoritesOnly,
+      });
+      setFoods(list);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Besin kataloğu yüklenemedi.');
+    } finally {
+      setLoadingFoods(false);
+    }
+  }, [query, market, category, favoritesOnly, onToast]);
+
+  const loadTemplatesAndDay = useCallback(async () => {
+    setLoadingTemplates(true);
+    try {
+      const [tpls, day] = await Promise.all([api.getTemplates(), api.getNutritionDay(selectedDate)]);
+      setTemplates(tpls);
+      setDayData(day);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Şablonlar yüklenemedi.');
+    } finally {
+      setLoadingTemplates(false);
+    }
+  }, [selectedDate, onToast]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      loadFoods();
+    }, 180);
+    return () => clearTimeout(t);
+  }, [loadFoods]);
+
+  useEffect(() => {
+    loadTemplatesAndDay();
+  }, [loadTemplatesAndDay]);
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    foods.forEach((f) => f.category && set.add(f.category));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr'));
+  }, [foods]);
+
+  const handleToggleFavorite = async (food: Food, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const updated = await api.toggleFavoriteFood(food.id);
+      setFoods((prev) =>
+        prev.map((item) =>
+          item.id === food.id
+            ? { ...item, is_favorite: updated?.is_favorite ?? !item.is_favorite }
+            : item
+        )
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Favori güncellenemedi.');
+    }
+  };
+
+  const handleAddEntry = async (payload: Parameters<typeof api.createNutritionEntry>[0]) => {
+    await api.createNutritionEntry(payload);
+    onToast(
+      'success',
+      payload.status === 'eaten'
+        ? 'Besin "Yedim ✓" olarak günlüğe eklendi.'
+        : 'Besin bugünün planına eklendi.'
+    );
+    loadTemplatesAndDay();
+  };
+
+  const handleSaveCurrentMealAsTemplate = async () => {
+    if (!dayData || !newTplName.trim()) {
+      onToast('error', 'Lütfen şablon için bir ad yaz.');
+      return;
+    }
+    const mealEntries = dayData.entries.filter((e) => e.meal_type === sourceMealType && e.food_id);
+    if (mealEntries.length === 0) {
+      onToast('error', `${MEAL_LABELS[sourceMealType]} öğününde şablon yapılacak besin yok.`);
+      return;
+    }
+    try {
+      await api.createTemplate({
+        name: newTplName.trim(),
+        meal_type: sourceMealType,
+        items: mealEntries.map((e) => ({
+          food_id: e.food_id!,
+          food_name: e.food_name,
+          grams: e.grams,
+          state: e.state,
+        })),
+      });
+      setNewTplName('');
+      onToast('success', 'Öğün şablonu kaydedildi!');
+      loadTemplatesAndDay();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Şablon kaydedilemedi.');
+    }
+  };
+
+  const handleApplyTemplate = async (tpl: MealTemplate, status: EntryStatus) => {
+    try {
+      await api.applyTemplate(tpl.id, {
+        date: selectedDate,
+        status,
+        meal_type: tpl.meal_type,
+      });
+      onToast(
+        'success',
+        `"${tpl.name}" şablonu ${fmtDateTr(selectedDate)} gününe ${
+          status === 'eaten' ? 'Yedim' : 'Planlı'
+        } olarak eklendi.`
+      );
+      loadTemplatesAndDay();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Şablon uygulanamadı.');
+    }
+  };
+
+  const handleDeleteTemplate = async (tpl: MealTemplate) => {
+    try {
+      await api.deleteTemplate(tpl.id);
+      setTemplates((prev) => prev.filter((t) => t.id !== tpl.id));
+      onToast('info', `"${tpl.name}" şablonu silindi.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Şablon silinemedi.');
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Header & Sub-tab Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-extrabold text-zinc-50 tracking-tight">
+            Beslenme & Planlama
+          </h1>
+          <p className="text-xs text-zinc-400">
+            Seçili gün: <span className="text-emerald-300 font-semibold">{fmtDateTr(selectedDate)}</span>
+            {dayData && (
+              <span className="ml-2 tabular-nums">
+                • Kalan: <strong className="text-zinc-200">{fmtNum(Math.round(dayData.remaining.calories))} kcal</strong>
+                {' '}({fmtNum(Math.round(dayData.remaining.protein_g))}g P)
+              </span>
+            )}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-xl bg-zinc-900 border border-zinc-800 p-1">
+            <button
+              onClick={() => setSubTab('catalog')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                subTab === 'catalog'
+                  ? 'bg-emerald-500 text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Utensils className="w-3.5 h-3.5" />
+              Besin Kataloğu
+            </button>
+            <button
+              onClick={() => setSubTab('templates')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                subTab === 'templates'
+                  ? 'bg-emerald-500 text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Şablonlar ({templates.length})
+            </button>
+          </div>
+
+          <button
+            onClick={() => setCustomModalOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/35 text-emerald-300 text-xs font-bold shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Kendi Ürününü Ekle</span>
+            <span className="sm:hidden">Ürün Ekle</span>
+          </button>
+        </div>
+      </div>
+
+      {subTab === 'catalog' ? (
+        <div className="space-y-3.5">
+          {/* Search + Category + Favorites */}
+          <div className="card-athletic rounded-2xl p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="220+ Türk & market besininde ara (örn. baldo pirinç, tavuk göğsü, lor, lahmacun)..."
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-zinc-950/90 border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="flex-1 sm:w-44 rounded-xl bg-zinc-950/90 border border-zinc-800 px-3 py-2.5 text-xs text-zinc-200 focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="">Tüm Kategoriler</option>
+                  {categories.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  onClick={() => setFavoritesOnly((v) => !v)}
+                  className={`px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors shrink-0 ${
+                    favoritesOnly
+                      ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                      : 'bg-zinc-950/90 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-amber-400 text-amber-400' : ''}`} />
+                  Favoriler
+                </button>
+              </div>
+            </div>
+
+            {/* Market Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {MARKET_FILTERS.map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMarket(m)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 border transition-colors ${
+                    market === m
+                      ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-300'
+                      : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Food Results Grid */}
+          {loadingFoods ? (
+            <div className="py-12 flex items-center justify-center gap-2 text-zinc-400 text-sm">
+              <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+              Besinler yükleniyor...
+            </div>
+          ) : foods.length === 0 ? (
+            <div className="card-athletic rounded-2xl p-8 text-center space-y-2">
+              <p className="text-sm font-semibold text-zinc-300">Aramanla eşleşen besin bulunamadı.</p>
+              <button
+                onClick={() => setCustomModalOpen(true)}
+                className="px-4 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-bold"
+              >
+                + Kendi Ürününü Ekle
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-xs text-zinc-500 px-1">
+                {foods.length} besin listeleniyor • Eklemek için bir ürüne tıkla (varsayılan Çiğ tartım)
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {foods.map((food) => (
+                  <div
+                    key={food.id}
+                    onClick={() => setSelectedFood(food)}
+                    className="card-athletic rounded-2xl p-3.5 hover:border-emerald-500/40 transition-all cursor-pointer group active:scale-[0.995]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h3 className="text-sm font-bold text-zinc-100 group-hover:text-emerald-300 transition-colors truncate">
+                            {food.name}
+                          </h3>
+                          {food.is_custom && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 font-semibold">
+                              Özel
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                          {[food.brand, food.market_tag, food.category].filter(Boolean).join(' • ')}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => handleToggleFavorite(food, e)}
+                          className="p-1.5 rounded-lg hover:bg-zinc-800 transition-colors"
+                          aria-label="Favori"
+                        >
+                          <Star
+                            className={`w-4 h-4 ${
+                              food.is_favorite
+                                ? 'fill-amber-400 text-amber-400'
+                                : 'text-zinc-600 hover:text-amber-300'
+                            }`}
+                          />
+                        </button>
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-xs font-extrabold tabular-nums">
+                          {fmtNum(Math.round(food.calories_per_100g))} kcal
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 mt-2.5 pt-2 border-t border-zinc-800/70 text-[11px]">
+                      <div className="flex items-center gap-2.5 tabular-nums">
+                        <span className="text-cyan-300 font-semibold">
+                          P {fmtNum(food.protein_per_100g, 1)}g
+                        </span>
+                        <span className="text-amber-300 font-semibold">
+                          K {fmtNum(food.carbs_per_100g, 1)}g
+                        </span>
+                        <span className="text-rose-300 font-semibold">
+                          Y {fmtNum(food.fat_per_100g, 1)}g
+                        </span>
+                        <span className="text-zinc-500">/100g</span>
+                      </div>
+                      <span className="text-zinc-400 text-[11px] shrink-0">
+                        {food.unit_name && food.unit_grams
+                          ? `1 ${food.unit_name} = ${fmtNum(food.unit_grams)}g`
+                          : food.default_state === 'raw'
+                          ? 'Çiğ baz'
+                          : 'Hazır'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Templates Sub-Tab */
+        <div className="space-y-4">
+          {/* Save Existing Meal as Template */}
+          <div className="card-athletic rounded-2xl p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <BookmarkPlus className="w-4 h-4 text-emerald-400" />
+              <h3 className="text-sm font-bold text-zinc-100">
+                Mevcut Öğünü Hızlı Şablon Olarak Kaydet
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <select
+                value={sourceMealType}
+                onChange={(e) => setSourceMealType(e.target.value as MealType)}
+                className="rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100"
+              >
+                {MEAL_ORDER.map((m) => {
+                  const cnt = (dayData?.entries || []).filter((e) => e.meal_type === m).length;
+                  return (
+                    <option key={m} value={m}>
+                      {MEAL_LABELS[m]} ({cnt} kalem)
+                    </option>
+                  );
+                })}
+              </select>
+              <input
+                type="text"
+                placeholder="Şablon adı (Örn: Klasik Tavuk + Pilav)"
+                value={newTplName}
+                onChange={(e) => setNewTplName(e.target.value)}
+                className="rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100"
+              />
+              <button
+                onClick={handleSaveCurrentMealAsTemplate}
+                className="rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-sm py-2 px-4 flex items-center justify-center gap-1.5"
+              >
+                <Check className="w-4 h-4" />
+                Şablon Yap
+              </button>
+            </div>
+          </div>
+
+          {loadingTemplates ? (
+            <div className="py-10 flex justify-center text-zinc-400">
+              <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+            </div>
+          ) : templates.length === 0 ? (
+            <div className="card-athletic rounded-2xl p-8 text-center text-zinc-400 text-sm">
+              Henüz kayıtlı öğün şablonun yok. Bugüne bir öğün ekledikten sonra yukarıdan şablon
+              oluşturabilirsin.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {templates.map((tpl) => (
+                <div key={tpl.id} className="card-athletic rounded-2xl p-4 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h4 className="text-sm font-bold text-zinc-100">{tpl.name}</h4>
+                        <p className="text-xs text-zinc-400">
+                          {MEAL_LABELS[tpl.meal_type] || tpl.meal_type} •{' '}
+                          <span className="text-emerald-300 font-bold tabular-nums">
+                            {fmtNum(Math.round(tpl.total_calories))} kcal
+                          </span>
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => handleDeleteTemplate(tpl)}
+                        className="p-1.5 text-zinc-500 hover:text-rose-400"
+                        aria-label="Şablonu sil"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-3 mt-2 text-[11px] tabular-nums">
+                      <span className="text-cyan-300 font-semibold">P {fmtNum(tpl.total_protein_g, 0)}g</span>
+                      <span className="text-amber-300 font-semibold">K {fmtNum(tpl.total_carbs_g, 0)}g</span>
+                      <span className="text-rose-300 font-semibold">Y {fmtNum(tpl.total_fat_g, 0)}g</span>
+                    </div>
+                    <ul className="mt-2.5 space-y-1 text-xs text-zinc-400">
+                      {(tpl.items || []).map((item, i) => (
+                        <li key={i} className="flex justify-between">
+                          <span className="truncate">{item.food_name || `Besin #${item.food_id}`}</span>
+                          <span className="tabular-nums text-zinc-300 ml-2 shrink-0">
+                            {fmtNum(item.grams)}g ({item.state === 'cooked' ? 'pişmiş' : 'çiğ'})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-zinc-800/80">
+                    <button
+                      onClick={() => handleApplyTemplate(tpl, 'planned')}
+                      className="py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-xs font-bold"
+                    >
+                      Bugüne Planla
+                    </button>
+                    <button
+                      onClick={() => handleApplyTemplate(tpl, 'eaten')}
+                      className="py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold"
+                    >
+                      Yedim Ekle ✓
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {selectedFood && (
+        <AddFoodModal
+          food={selectedFood}
+          date={selectedDate}
+          initialMealType={initialMealType}
+          onClose={() => setSelectedFood(null)}
+          onSubmit={handleAddEntry}
+        />
+      )}
+
+      {customModalOpen && (
+        <CustomFoodModal
+          onClose={() => setCustomModalOpen(false)}
+          onCreated={(food) => {
+            onToast('success', `"${food.name}" kataloğa eklendi.`);
+            loadFoods();
+            setSelectedFood(food);
+          }}
+        />
+      )}
+    </div>
+  );
+};
