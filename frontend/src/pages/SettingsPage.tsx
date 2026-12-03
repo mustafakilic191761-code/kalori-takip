@@ -52,7 +52,7 @@ interface SettingsPageProps {
   onToast: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
-const GEMINI_PRESETS = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'];
+const GEMINI_PRESETS = ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.1-flash-lite'];
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -134,7 +134,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     api_key_masked: '',
     has_api_key: false,
     clear_api_key: false,
-    api_model: 'gemini-2.5-flash',
+    api_model: 'gemini-3.5-flash-lite',
     tone: 'samimi',
     enable_auto_web_search: false,
     env_gemini_configured: false,
@@ -380,7 +380,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         nextProvider === 'gemini' &&
         (!nextApiModel || !nextApiModel.toLowerCase().includes('gemini'))
       ) {
-        nextApiModel = 'gemini-2.5-flash';
+        nextApiModel = 'gemini-3.5-flash-lite';
       } else if (nextProvider === 'openai_compat' && nextApiModel.toLowerCase().includes('gemini')) {
         nextApiModel = 'gpt-4o-mini';
       }
@@ -875,7 +875,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {
                 id: 'gemini',
                 title: 'Google Gemini API',
-                sub: '7/24 Bulut • gemini-2.5-flash / pro',
+                sub: '7/24 Bulut • gemini-3.5-flash-lite',
               },
               {
                 id: 'openai_compat',
@@ -1010,7 +1010,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     type="text"
                     value={aiForm.api_model || ''}
                     onChange={(e) => setAiForm({ ...aiForm, api_model: e.target.value })}
-                    placeholder={aiForm.provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini'}
+                    placeholder={aiForm.provider === 'gemini' ? 'gemini-3.5-flash-lite' : 'gpt-4o-mini'}
                     className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100"
                   />
                   {availableCloudModels.length > 0 && (

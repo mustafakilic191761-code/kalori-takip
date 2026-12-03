@@ -38,7 +38,7 @@ from app.utils import normalize_tr, now_iso, today_iso
 logger = logging.getLogger(__name__)
 
 DEFAULT_OLLAMA_MODEL = "gemma3:4b"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_TEMPERATURE = 0.35
 

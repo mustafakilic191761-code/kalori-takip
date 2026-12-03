@@ -10,7 +10,7 @@ services:
       - key: AI_PROVIDER
         value: gemini
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash-lite
       - key: INVITE_CODE
         sync: false
       - key: DAILY_AI_LIMIT

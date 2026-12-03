@@ -1007,3 +1007,36 @@ def test_wave5b_backup_date_validation_cloud_health_dotenv_and_cardio_rag(
         refs = find_relevant_coach_refs(conn, "Kardiyo nasıl yapmalıyım?", limit=3)
         assert len(refs) >= 1
         assert any(r["topic"] == "cardio_type" for r in refs)
+
+
+def test_dotenv_local_precedence_over_dotenv_and_preserves_os_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from app import config as cfg
+
+    (tmp_path / ".env.local").write_text(
+        "TEST_DOTENV_SHARED=from_local\n"
+        "TEST_DOTENV_LOCAL_ONLY=local_val\n"
+        "TEST_DOTENV_OS_WINS=from_local\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "TEST_DOTENV_SHARED=from_dotenv\n"
+        "TEST_DOTENV_BASE_ONLY=base_val\n"
+        "TEST_DOTENV_OS_WINS=from_dotenv\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(cfg, "PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv("TEST_DOTENV_SHARED", raising=False)
+    monkeypatch.delenv("TEST_DOTENV_LOCAL_ONLY", raising=False)
+    monkeypatch.delenv("TEST_DOTENV_BASE_ONLY", raising=False)
+    monkeypatch.setenv("TEST_DOTENV_OS_WINS", "from_os")
+
+    cfg.load_dotenv_if_present()
+
+    assert os.environ.get("TEST_DOTENV_SHARED") == "from_local"
+    assert os.environ.get("TEST_DOTENV_LOCAL_ONLY") == "local_val"
+    assert os.environ.get("TEST_DOTENV_BASE_ONLY") == "base_val"
+    assert os.environ.get("TEST_DOTENV_OS_WINS") == "from_os"

@@ -27,9 +27,7 @@ def _strip_inline_comment(val: str) -> str:
     return val.strip()
 
 
-def load_dotenv_if_present(env_path: Path | None = None) -> None:
-    """Load KEY=VALUE pairs from project-root .env without overriding existing env vars."""
-    target = env_path or (PROJECT_ROOT / ".env")
+def _load_single_dotenv(target: Path) -> None:
     if not target.is_file():
         return
     try:
@@ -49,7 +47,16 @@ def load_dotenv_if_present(env_path: Path | None = None) -> None:
         pass
 
 
-# Auto-load .env on import
+def load_dotenv_if_present(env_path: Path | None = None) -> None:
+    """Load KEY=VALUE pairs from .env.local then .env (without overriding existing OS env vars)."""
+    if env_path is not None:
+        _load_single_dotenv(env_path)
+        return
+    for candidate in (PROJECT_ROOT / ".env.local", PROJECT_ROOT / ".env"):
+        _load_single_dotenv(candidate)
+
+
+# Auto-load .env.local and .env on import
 load_dotenv_if_present()
 
 
@@ -102,7 +109,7 @@ def get_env_ai_provider() -> str:
 
 
 def get_env_gemini_model() -> str:
-    return (os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+    return (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
 
 
 def get_env_invite_code() -> str:

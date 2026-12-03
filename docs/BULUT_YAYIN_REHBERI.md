@@ -53,7 +53,7 @@ Bilgisayarın kapalıyken AI Koç'un 7/24 akıcı ve ücretsiz çalışması iç
 3. Şimdi **[https://render.com](https://render.com)** adresine gir ve GitHub hesabınla ücretsiz giriş yap.
 4. Sağ üstten **New +** → **Blueprint** seç.
 5. Az önce oluşturduğun **`kalori-takip`** özel reposunu seç ve **Connect** de.
-   - Projedeki **`render.yaml`** dosyası sayesinde sunucu, Docker derlemesi, `gemini-2.5-flash` ayarı ve rastgele güvenlik anahtarı (`APP_SECRET`) **otomatik tanınır**!
+   - Projedeki **`render.yaml`** dosyası sayesinde sunucu, Docker derlemesi, `gemini-3.5-flash-lite` ayarı ve rastgele güvenlik anahtarı (`APP_SECRET`) **otomatik tanınır**!
 
 ---
 
