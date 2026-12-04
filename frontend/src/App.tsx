@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Zap } from 'lucide-react';
+import { Loader2, RotateCcw, WifiOff, Zap } from 'lucide-react';
 import { Layout, type NavTab } from './components/Layout';
 import { OnboardingModal } from './components/OnboardingModal';
 import { CravingRescueModal } from './components/CravingRescueModal';
@@ -14,6 +14,7 @@ import { CoachesPage } from './pages/CoachesPage';
 import { CoachChatPage, type PendingChatIntent } from './pages/CoachChatPage';
 import { SettingsPage } from './pages/SettingsPage';
 import {
+  ApiError,
   api,
   clearAuthToken,
   getAuthToken,
@@ -62,6 +63,8 @@ function pathToTab(pathname: string): NavTab {
 
 export function App() {
   const [authReady, setAuthReady] = useState(false);
+  const [bootstrapMsg, setBootstrapMsg] = useState('Kalori Takip hazırlanıyor...');
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse>({
     multi_user: true,
     user_count: 0,
@@ -184,42 +187,97 @@ export function App() {
     return () => setUnauthorizedListener(null);
   }, [resetSessionState]);
 
-  // Initial bootstrap: ONLY public endpoints (/api/auth/status, /api/health) first;
-  // only call /api/auth/me when a Bearer token exists (zero 401 spam!)
-  useEffect(() => {
-    let active = true;
+  // Initial bootstrap with cold-start wakeup resilience (Render free tier 502/503/504/network):
+  // NEVER clears token unless backend explicitly returns HTTP 401!
+  const runBootstrap = useCallback(async (isActiveRef?: { current: boolean }) => {
+    const alive = () => !isActiveRef || isActiveRef.current;
     bootstrappingRef.current = true;
-    const bootstrap = async () => {
-      try {
-        const [statusRes, healthRes] = await Promise.all([
-          api.getAuthStatus().catch(() => null),
-          api.getHealth().catch(() => null),
-        ]);
-        if (!active) return;
-        if (statusRes) setAuthStatus(statusRes);
-        if (healthRes) setHealth(healthRes);
+    if (alive()) {
+      setAuthReady(false);
+      setBootstrapError(null);
+      setBootstrapMsg('Kalori Takip hazırlanıyor...');
+    }
 
-        const token = getAuthToken();
-        if (token && !statusRes?.needs_admin_setup) {
-          try {
-            const me = await api.getMe();
-            if (!active) return;
-            setUser(me);
-          } catch {
-            clearAuthToken();
-            if (active) setUser(null);
-          }
-        }
-      } finally {
-        bootstrappingRef.current = false;
-        if (active) setAuthReady(true);
+    const MAX_RETRIES = 3;
+    const isTransientErr = (err: unknown) => {
+      if (err instanceof ApiError) {
+        return err.status >= 500 || err.status === 408 || err.status === 429;
       }
+      return true; // TypeError / Failed to fetch / network wakeup
     };
-    bootstrap();
-    return () => {
-      active = false;
-    };
+
+    try {
+      for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        if (!alive()) return;
+        if (attempt > 0) {
+          setBootstrapMsg(`Sunucu uyanıyor, bağlanılıyor... (${attempt}/${MAX_RETRIES})`);
+          await new Promise((r) => setTimeout(r, 3000));
+          if (!alive()) return;
+        }
+
+        try {
+          const [statusRes, healthRes] = await Promise.all([
+            api.getAuthStatus(),
+            api.getHealth().catch(() => null),
+          ]);
+          if (!alive()) return;
+          setAuthStatus(statusRes);
+          if (healthRes) setHealth(healthRes);
+
+          const token = getAuthToken();
+          if (token && !statusRes.needs_admin_setup) {
+            try {
+              const me = await api.getMe();
+              if (!alive()) return;
+              setUser(me);
+            } catch (meErr) {
+              if (meErr instanceof ApiError && meErr.status === 401) {
+                // Only clear token on genuine 401 Unauthorized!
+                clearAuthToken();
+                if (alive()) setUser(null);
+              } else if (isTransientErr(meErr) && attempt < MAX_RETRIES) {
+                continue;
+              } else {
+                // Keep token intact; show retry screen instead of logging user out!
+                if (alive()) {
+                  setBootstrapError(
+                    'Sunucuya ulaşılamadı (uyanıyor olabilir). Oturumun korundu, tekrar dene.'
+                  );
+                }
+                return;
+              }
+            }
+          }
+
+          if (alive()) {
+            setBootstrapError(null);
+            setAuthReady(true);
+          }
+          return;
+        } catch (err) {
+          if (isTransientErr(err) && attempt < MAX_RETRIES) {
+            continue;
+          }
+          if (alive()) {
+            setBootstrapError(
+              'Sunucu ile bağlantı kurulamadı (uyanıyor olabilir). Oturumun korundu, lütfen tekrar dene.'
+            );
+          }
+          return;
+        }
+      }
+    } finally {
+      bootstrappingRef.current = false;
+    }
   }, []);
+
+  useEffect(() => {
+    const activeRef = { current: true };
+    runBootstrap(activeRef);
+    return () => {
+      activeRef.current = false;
+    };
+  }, [runBootstrap]);
 
   // Load user's isolated profile ONLY after authenticated
   useEffect(() => {
@@ -260,14 +318,40 @@ export function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-[100dvh] bg-[#09090b] text-zinc-100 flex flex-col items-center justify-center gap-3 p-6">
-        <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
-          <Zap className="w-6 h-6 text-emerald-400" />
+      <div className="min-h-[100dvh] bg-[#09090b] text-zinc-100 flex flex-col items-center justify-center gap-4 p-6">
+        <div
+          className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${
+            bootstrapError
+              ? 'bg-amber-500/15 border-amber-500/35'
+              : 'bg-emerald-500/15 border-emerald-500/30'
+          }`}
+        >
+          {bootstrapError ? (
+            <WifiOff className="w-6 h-6 text-amber-400" />
+          ) : (
+            <Zap className="w-6 h-6 text-emerald-400" />
+          )}
         </div>
-        <div className="flex items-center gap-2 text-xs text-zinc-400">
-          <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-          <span>Kalori Takip hazırlanıyor...</span>
-        </div>
+
+        {bootstrapError ? (
+          <div className="max-w-xs text-center space-y-3">
+            <p className="text-sm font-bold text-zinc-100">Bağlantı Kurulamadı</p>
+            <p className="text-xs text-zinc-400 leading-relaxed">{bootstrapError}</p>
+            <button
+              type="button"
+              onClick={() => runBootstrap()}
+              className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs inline-flex items-center gap-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Tekrar Dene
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-xs text-zinc-400">
+            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+            <span>{bootstrapMsg}</span>
+          </div>
+        )}
       </div>
     );
   }

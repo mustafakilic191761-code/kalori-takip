@@ -26,7 +26,7 @@ from app.config import (
 from app.db import DBConnection, get_conn
 from app.utils import now_iso
 
-TOKEN_TTL_SECONDS = 30 * 24 * 3600  # 30 days
+TOKEN_TTL_SECONDS = 365 * 24 * 3600  # 365 days
 _USERNAME_RE = re.compile(r"^[a-z0-9_.-]{3,32}$")
 _RATE_LIMIT_LOCK = threading.Lock()
 _RATE_LIMIT_BUCKETS: dict[tuple[str, str], deque[float]] = {}
@@ -168,7 +168,7 @@ def get_daily_ai_limit(conn: DBConnection) -> int:
 
 
 def create_access_token(conn: DBConnection, user_row: dict[str, Any]) -> str:
-    """Create HMAC-SHA256 signed base64url JSON token valid for 30 days (bound to password hash)."""
+    """Create HMAC-SHA256 signed base64url JSON token valid for 365 days (bound to password hash)."""
     payload = {
         "uid": int(user_row["id"]),
         "u": str(user_row["username"]),
