@@ -19,6 +19,7 @@ import type { DailyMetrics, MealType, NutritionDayResponse, NutritionEntry } fro
 import { api, getCurrentTimeStr, getTodayStr, shiftDate } from '../lib/api';
 import { MEAL_ICONS, MEAL_LABELS, MEAL_ORDER, fmtDateTr, fmtNum } from '../lib/format';
 import { MacroRings } from '../components/MacroRings';
+import { NumericInput } from '../components/NumericInput';
 
 interface DashboardPageProps {
   selectedDate: string;
@@ -378,16 +379,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
               <div>
                 <div className="flex items-baseline gap-1.5">
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0}
-                    step={500}
-                    value={stepsInput}
-                    onChange={(e) => setStepsInput(e.target.value)}
+                    max={100000}
+                    value={stepsInput === '' ? null : Number(stepsInput)}
+                    onValueChange={(v) => setStepsInput(v === null ? '' : String(v))}
                     onBlur={() => {
                       const val = Math.max(0, Number(stepsInput) || 0);
                       if (val !== steps) updateMetric({ steps: val });
                     }}
+                    placeholder="0"
                     className="w-24 bg-transparent text-xl font-extrabold tabular-nums text-zinc-100 focus:outline-none border-b border-zinc-800 focus:border-emerald-500"
                   />
                   <span className="text-xs text-zinc-500 tabular-nums">/ {fmtNum(stepTarget)}</span>
@@ -426,14 +427,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  step="0.5"
+                <NumericInput
+                  allowDecimal
                   min={0}
-                  max={16}
+                  max={24}
                   placeholder="7.5"
-                  value={sleepInput}
-                  onChange={(e) => setSleepInput(e.target.value)}
+                  value={sleepInput === '' ? null : Number(sleepInput)}
+                  onValueChange={(v) => setSleepInput(v === null ? '' : String(v))}
                   onBlur={() => {
                     const val = sleepInput.trim() !== '' ? Number(sleepInput) : null;
                     updateMetric({ sleep_hours: val });
@@ -619,13 +619,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                     <div className="flex items-center gap-2 flex-wrap mt-0.5 text-[11px] text-zinc-400">
                                       {isEditing ? (
                                         <span className="inline-flex items-center gap-1">
-                                          <input
-                                            type="number"
+                                          <NumericInput
+                                            allowDecimal
                                             min={0.1}
-                                            step="any"
-                                            inputMode="decimal"
-                                            value={editGramsStr}
-                                            onChange={(e) => setEditGramsStr(e.target.value)}
+                                            max={10000}
+                                            value={editGramsStr === '' ? null : Number(editGramsStr)}
+                                            onValueChange={(v) =>
+                                              setEditGramsStr(v === null ? '' : String(v))
+                                            }
                                             className="w-16 rounded bg-zinc-950 border border-emerald-500 px-1.5 py-0.5 text-xs text-zinc-100 tabular-nums"
                                           />
                                           <button

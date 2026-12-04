@@ -23,6 +23,7 @@ import {
 import type { Profile, WeightSummaryResponse } from '../types/api';
 import { api, getTodayStr } from '../lib/api';
 import { fmtDateTr, fmtNum, fmtShortDate, fmtSigned } from '../lib/format';
+import { NumericInput } from '../components/NumericInput';
 
 interface WeightPageProps {
   profile: Profile | null;
@@ -42,7 +43,7 @@ export const WeightPage: React.FC<WeightPageProps> = ({
   const [days, setDays] = useState(60);
 
   const [date, setDate] = useState(getTodayStr());
-  const [weightKg, setWeightKg] = useState<string>('');
+  const [weightKg, setWeightKg] = useState<number | null>(null);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -52,10 +53,10 @@ export const WeightPage: React.FC<WeightPageProps> = ({
       const res = await api.getWeightSummary(days);
       setData(res);
       setWeightKg((prev) => {
-        if (prev) return prev;
-        if (res.latest_weight) return String(res.latest_weight);
-        if (profile?.current_weight_kg) return String(profile.current_weight_kg);
-        return '';
+        if (prev !== null) return prev;
+        if (res.latest_weight) return res.latest_weight;
+        if (profile?.current_weight_kg) return profile.current_weight_kg;
+        return null;
       });
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Tartı verileri yüklenemedi.');
@@ -70,7 +71,7 @@ export const WeightPage: React.FC<WeightPageProps> = ({
 
   const handleLog = async (e: React.FormEvent) => {
     e.preventDefault();
-    const val = Number(weightKg);
+    const val = weightKg ?? 0;
     if (!val || val < 30 || val > 300) {
       onToast('error', 'Geçerli bir kilo değeri gir (kg).');
       return;
@@ -152,16 +153,14 @@ export const WeightPage: React.FC<WeightPageProps> = ({
           </div>
           <div className="sm:col-span-3">
             <div className="relative">
-              <input
-                type="number"
-                step="0.1"
+              <NumericInput
+                allowDecimal
                 min={30}
                 max={250}
-                inputMode="decimal"
                 required
                 placeholder="76.0"
                 value={weightKg}
-                onChange={(e) => setWeightKg(e.target.value)}
+                onValueChange={setWeightKg}
                 className="w-full rounded-xl bg-zinc-950 border border-emerald-500/40 px-3.5 py-2.5 pr-10 text-base font-extrabold text-emerald-300 tabular-nums focus:outline-none focus:border-emerald-400"
               />
               <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-zinc-400 font-bold">

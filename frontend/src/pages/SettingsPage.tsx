@@ -41,6 +41,7 @@ import type {
 import { api, setAuthToken } from '../lib/api';
 import { ACTIVITY_LABELS, MEAL_PATTERN_LABELS, fmtNum } from '../lib/format';
 import { useModalBehavior } from '../lib/useModal';
+import { NumericInput } from '../components/NumericInput';
 
 interface SettingsPageProps {
   user: AuthUser;
@@ -688,14 +689,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <label className="text-xs text-zinc-400 block mb-1">
                 Günlük Arkadaş AI Limiti (mesaj/gün)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 min={1}
                 max={1000}
-                step="any"
-                inputMode="numeric"
-                value={dailyLimitStr}
-                onChange={(e) => setDailyLimitStr(e.target.value)}
+                value={dailyLimitStr === '' ? null : Number(dailyLimitStr)}
+                onValueChange={(v) => setDailyLimitStr(v === null ? '' : String(v))}
+                placeholder="40"
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
               />
             </div>
@@ -1332,10 +1331,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
           <div>
             <label className="text-xs text-zinc-400 block mb-1">Yaş</label>
-            <input
-              type="number"
-              value={pForm.age ?? 22}
-              onChange={(e) => setPForm({ ...pForm, age: Number(e.target.value) })}
+            <NumericInput
+              min={12}
+              max={100}
+              value={pForm.age}
+              onValueChange={(v) => setPForm({ ...pForm, age: v ?? undefined })}
+              placeholder="22"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
@@ -1352,57 +1353,59 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
           <div>
             <label className="text-xs text-zinc-400 block mb-1">Boy (cm)</label>
-            <input
-              type="number"
-              value={pForm.height_cm ?? 178}
-              onChange={(e) => setPForm({ ...pForm, height_cm: Number(e.target.value) })}
+            <NumericInput
+              min={100}
+              max={240}
+              value={pForm.height_cm}
+              onValueChange={(v) => setPForm({ ...pForm, height_cm: v ?? undefined })}
+              placeholder="178"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
           <div>
             <label className="text-xs text-zinc-400 block mb-1">Mevcut Kilo (kg)</label>
-            <input
-              type="number"
-              step="0.1"
-              value={pForm.current_weight_kg ?? 76}
-              onChange={(e) => setPForm({ ...pForm, current_weight_kg: Number(e.target.value) })}
+            <NumericInput
+              allowDecimal
+              min={30}
+              max={250}
+              value={pForm.current_weight_kg}
+              onValueChange={(v) => setPForm({ ...pForm, current_weight_kg: v ?? undefined })}
+              placeholder="76"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
           <div>
             <label className="text-xs text-zinc-400 block mb-1">Hedef Kilo (kg)</label>
-            <input
-              type="number"
-              step="0.1"
-              value={pForm.target_weight_kg ?? 70}
-              onChange={(e) => setPForm({ ...pForm, target_weight_kg: Number(e.target.value) })}
+            <NumericInput
+              allowDecimal
+              min={30}
+              max={250}
+              value={pForm.target_weight_kg}
+              onValueChange={(v) => setPForm({ ...pForm, target_weight_kg: v ?? undefined })}
+              placeholder="70"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-emerald-300 font-bold tabular-nums"
             />
           </div>
           <div>
             <label className="text-xs text-zinc-400 block mb-1">Haftalık Hız (kg)</label>
-            <input
-              type="number"
-              step="0.1"
+            <NumericInput
+              allowDecimal
               min={0}
               max={1.2}
-              value={pForm.weekly_loss_target_kg ?? 0.5}
-              onChange={(e) =>
-                setPForm({ ...pForm, weekly_loss_target_kg: Number(e.target.value) })
-              }
+              value={pForm.weekly_loss_target_kg}
+              onValueChange={(v) => setPForm({ ...pForm, weekly_loss_target_kg: v ?? undefined })}
+              placeholder="0.5"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
           <div>
             <label className="text-xs text-zinc-400 block mb-1">Haftalık İdman Günü</label>
-            <input
-              type="number"
+            <NumericInput
               min={0}
               max={14}
-              value={pForm.training_days_per_week ?? 4}
-              onChange={(e) =>
-                setPForm({ ...pForm, training_days_per_week: Number(e.target.value) })
-              }
+              value={pForm.training_days_per_week}
+              onValueChange={(v) => setPForm({ ...pForm, training_days_per_week: v ?? undefined })}
+              placeholder="4"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
@@ -1458,11 +1461,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
           <div>
             <label className="text-xs text-zinc-400 block mb-1">Günlük Adım Hedefi</label>
-            <input
-              type="number"
-              step="any"
-              value={pForm.daily_step_goal ?? 10000}
-              onChange={(e) => setPForm({ ...pForm, daily_step_goal: Number(e.target.value) })}
+            <NumericInput
+              min={1000}
+              max={40000}
+              value={pForm.daily_step_goal}
+              onValueChange={(v) => setPForm({ ...pForm, daily_step_goal: v ?? undefined })}
+              placeholder="10000"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
@@ -1525,61 +1529,72 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
             <div>
               <label className="text-[11px] text-emerald-400 font-semibold block mb-1">Kalori</label>
-              <input
-                type="number"
+              <NumericInput
+                min={800}
+                max={10000}
                 disabled={!pForm.manual_macros}
-                value={pForm.target_calories ?? 2100}
-                onChange={(e) => setPForm({ ...pForm, target_calories: Number(e.target.value) })}
+                value={pForm.target_calories}
+                onValueChange={(v) => setPForm({ ...pForm, target_calories: v ?? undefined })}
+                placeholder="2100"
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-sm font-bold text-zinc-100 disabled:opacity-50 tabular-nums"
               />
             </div>
             <div>
               <label className="text-[11px] text-cyan-400 font-semibold block mb-1">Protein (g)</label>
-              <input
-                type="number"
+              <NumericInput
+                min={20}
+                max={500}
                 disabled={!pForm.manual_macros}
-                value={pForm.target_protein_g ?? 160}
-                onChange={(e) => setPForm({ ...pForm, target_protein_g: Number(e.target.value) })}
+                value={pForm.target_protein_g}
+                onValueChange={(v) => setPForm({ ...pForm, target_protein_g: v ?? undefined })}
+                placeholder="160"
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-sm font-bold text-zinc-100 disabled:opacity-50 tabular-nums"
               />
             </div>
             <div>
               <label className="text-[11px] text-amber-400 font-semibold block mb-1">Karb (g)</label>
-              <input
-                type="number"
+              <NumericInput
+                min={0}
+                max={1200}
                 disabled={!pForm.manual_macros}
-                value={pForm.target_carbs_g ?? 215}
-                onChange={(e) => setPForm({ ...pForm, target_carbs_g: Number(e.target.value) })}
+                value={pForm.target_carbs_g}
+                onValueChange={(v) => setPForm({ ...pForm, target_carbs_g: v ?? undefined })}
+                placeholder="215"
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-sm font-bold text-zinc-100 disabled:opacity-50 tabular-nums"
               />
             </div>
             <div>
               <label className="text-[11px] text-rose-400 font-semibold block mb-1">Yağ (g)</label>
-              <input
-                type="number"
+              <NumericInput
+                min={15}
+                max={300}
                 disabled={!pForm.manual_macros}
-                value={pForm.target_fat_g ?? 60}
-                onChange={(e) => setPForm({ ...pForm, target_fat_g: Number(e.target.value) })}
+                value={pForm.target_fat_g}
+                onValueChange={(v) => setPForm({ ...pForm, target_fat_g: v ?? undefined })}
+                placeholder="60"
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-sm font-bold text-zinc-100 disabled:opacity-50 tabular-nums"
               />
             </div>
             <div>
               <label className="text-[11px] text-zinc-400 font-semibold block mb-1">Lif (g)</label>
-              <input
-                type="number"
+              <NumericInput
+                min={5}
+                max={120}
                 disabled={!pForm.manual_macros}
-                value={pForm.target_fiber_g ?? 30}
-                onChange={(e) => setPForm({ ...pForm, target_fiber_g: Number(e.target.value) })}
+                value={pForm.target_fiber_g}
+                onValueChange={(v) => setPForm({ ...pForm, target_fiber_g: v ?? undefined })}
+                placeholder="30"
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-sm font-bold text-zinc-100 disabled:opacity-50 tabular-nums"
               />
             </div>
             <div>
               <label className="text-[11px] text-cyan-300 font-semibold block mb-1">Su (ml)</label>
-              <input
-                type="number"
-                step="any"
-                value={pForm.target_water_ml ?? 3500}
-                onChange={(e) => setPForm({ ...pForm, target_water_ml: Number(e.target.value) })}
+              <NumericInput
+                min={1000}
+                max={10000}
+                value={pForm.target_water_ml}
+                onValueChange={(v) => setPForm({ ...pForm, target_water_ml: v ?? undefined })}
+                placeholder="3500"
                 className="w-full rounded-lg bg-zinc-950 border border-cyan-500/30 px-2.5 py-1.5 text-sm font-bold text-zinc-100 tabular-nums"
               />
             </div>

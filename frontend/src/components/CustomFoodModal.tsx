@@ -4,6 +4,7 @@ import type { Food, FoodCreateInput } from '../types/api';
 import { api } from '../lib/api';
 import { SEED_FOOD_CATEGORIES } from '../lib/format';
 import { useModalBehavior } from '../lib/useModal';
+import { NumericInput } from './NumericInput';
 
 interface CustomFoodModalProps {
   editFood?: Food | null;
@@ -176,71 +177,65 @@ export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
           <div>
             <label className="text-[11px] font-semibold text-emerald-400 block mb-1">Kalori / 100g</label>
-            <input
-              type="number"
-              step="any"
+            <NumericInput
+              allowDecimal
               min={0}
               required
               value={form.calories_per_100g}
-              onChange={(e) => setForm({ ...form, calories_per_100g: Number(e.target.value) })}
+              onValueChange={(v) => setForm({ ...form, calories_per_100g: v ?? 0 })}
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
             />
           </div>
           <div>
             <label className="text-[11px] font-semibold text-cyan-400 block mb-1">Protein (g)</label>
-            <input
-              type="number"
-              step="any"
+            <NumericInput
+              allowDecimal
               min={0}
               required
               value={form.protein_per_100g}
-              onChange={(e) => setForm({ ...form, protein_per_100g: Number(e.target.value) })}
+              onValueChange={(v) => setForm({ ...form, protein_per_100g: v ?? 0 })}
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
             />
           </div>
           <div>
             <label className="text-[11px] font-semibold text-amber-400 block mb-1">Karb (g)</label>
-            <input
-              type="number"
-              step="any"
+            <NumericInput
+              allowDecimal
               min={0}
               required
               value={form.carbs_per_100g}
-              onChange={(e) => setForm({ ...form, carbs_per_100g: Number(e.target.value) })}
+              onValueChange={(v) => setForm({ ...form, carbs_per_100g: v ?? 0 })}
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
             />
           </div>
           <div>
             <label className="text-[11px] font-semibold text-rose-400 block mb-1">Yağ (g)</label>
-            <input
-              type="number"
-              step="any"
+            <NumericInput
+              allowDecimal
               min={0}
               required
               value={form.fat_per_100g}
-              onChange={(e) => setForm({ ...form, fat_per_100g: Number(e.target.value) })}
+              onValueChange={(v) => setForm({ ...form, fat_per_100g: v ?? 0 })}
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
             />
           </div>
           <div>
             <label className="text-[11px] font-medium text-zinc-400 block mb-1">Lif (g)</label>
-            <input
-              type="number"
-              step="any"
+            <NumericInput
+              allowDecimal
               min={0}
               value={form.fiber_per_100g ?? 0}
-              onChange={(e) => setForm({ ...form, fiber_per_100g: Number(e.target.value) })}
+              onValueChange={(v) => setForm({ ...form, fiber_per_100g: v ?? 0 })}
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
           <div>
             <label className="text-[11px] font-medium text-zinc-400 block mb-1">Sodyum (mg)</label>
-            <input
-              type="number"
-              step="any"
+            <NumericInput
+              allowDecimal
               min={0}
               value={form.sodium_mg_per_100g ?? 0}
-              onChange={(e) => setForm({ ...form, sodium_mg_per_100g: Number(e.target.value) })}
+              onValueChange={(v) => setForm({ ...form, sodium_mg_per_100g: v ?? 0 })}
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
@@ -259,29 +254,24 @@ export const CustomFoodModal: React.FC<CustomFoodModalProps> = ({
           </div>
           <div>
             <label className="text-[11px] text-zinc-400 block mb-1">1 Birim (g)</label>
-            <input
-              type="number"
-              step="any"
+            <NumericInput
+              allowDecimal
               min={0.1}
               placeholder="Örn: 30"
-              value={form.unit_grams ?? ''}
-              onChange={(e) =>
-                setForm({ ...form, unit_grams: e.target.value ? Number(e.target.value) : null })
-              }
+              value={form.unit_grams ?? null}
+              onValueChange={(v) => setForm({ ...form, unit_grams: v })}
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>
           <div>
             <label className="text-[11px] text-zinc-400 block mb-1">Pişme Oranı</label>
-            <input
-              type="number"
-              step="any"
+            <NumericInput
+              allowDecimal
               min={0.1}
               max={15}
+              fallbackOnBlur={1}
               value={form.cooked_weight_ratio ?? 1}
-              onChange={(e) =>
-                setForm({ ...form, cooked_weight_ratio: Number(e.target.value) || 1 })
-              }
+              onValueChange={(v) => setForm({ ...form, cooked_weight_ratio: v ?? 1 })}
               className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
             />
           </div>

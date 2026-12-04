@@ -48,6 +48,7 @@ import {
 } from '../lib/format';
 import { MarkdownText } from '../components/MarkdownText';
 import { useModalBehavior } from '../lib/useModal';
+import { NumericInput } from '../components/NumericInput';
 
 interface WorkoutPageProps {
   selectedDate: string;
@@ -582,12 +583,11 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
               </div>
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Süre (dk)</label>
-                <input
-                  type="number"
+                <NumericInput
                   min={5}
                   max={240}
                   value={durationMin}
-                  onChange={(e) => setDurationMin(Number(e.target.value))}
+                  onValueChange={(v) => setDurationMin(v ?? 60)}
                   className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
                 />
               </div>
@@ -616,13 +616,13 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
 
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Önceki Gece Uyku (saat)</label>
-                <input
-                  type="number"
-                  step="0.5"
+                <NumericInput
+                  allowDecimal
                   min={0}
-                  max={16}
-                  value={sleepHours}
-                  onChange={(e) => setSleepHours(e.target.value)}
+                  max={24}
+                  placeholder="7.5"
+                  value={sleepHours === '' ? null : Number(sleepHours)}
+                  onValueChange={(v) => setSleepHours(v === null ? '' : String(v))}
                   className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
                 />
               </div>
@@ -714,43 +714,44 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
 
                             <div className="col-span-5 sm:col-span-3">
                               <label className="text-[10px] text-zinc-500 block">Ağırlık (kg)</label>
-                              <input
-                                type="number"
-                                step="0.25"
+                              <NumericInput
+                                allowDecimal
                                 min={0}
-                                inputMode="decimal"
-                                value={s.weight_kg}
-                                onChange={(e) =>
-                                  updateSet(bIdx, sIdx, { weight_kg: e.target.value })
+                                max={1000}
+                                value={s.weight_kg === '' ? null : Number(s.weight_kg)}
+                                onValueChange={(v) =>
+                                  updateSet(bIdx, sIdx, { weight_kg: v === null ? '' : String(v) })
                                 }
+                                placeholder="40"
                                 className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-sm font-extrabold text-emerald-300 tabular-nums"
                               />
                             </div>
 
                             <div className="col-span-3 sm:col-span-2">
                               <label className="text-[10px] text-zinc-500 block">Tekrar</label>
-                              <input
-                                type="number"
+                              <NumericInput
                                 min={1}
                                 max={100}
-                                inputMode="numeric"
-                                value={s.reps}
-                                onChange={(e) => updateSet(bIdx, sIdx, { reps: e.target.value })}
+                                value={s.reps === '' ? null : Number(s.reps)}
+                                onValueChange={(v) =>
+                                  updateSet(bIdx, sIdx, { reps: v === null ? '' : String(v) })
+                                }
+                                placeholder="10"
                                 className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-sm font-extrabold text-zinc-100 tabular-nums"
                               />
                             </div>
 
                             <div className="col-span-2 sm:col-span-2">
                               <label className="text-[10px] text-zinc-500 block">RPE</label>
-                              <input
-                                type="number"
-                                step="0.5"
+                              <NumericInput
+                                allowDecimal
                                 min={5}
                                 max={10}
-                                inputMode="decimal"
                                 placeholder="8.5"
-                                value={s.rpe}
-                                onChange={(e) => updateSet(bIdx, sIdx, { rpe: e.target.value })}
+                                value={s.rpe === '' ? null : Number(s.rpe)}
+                                onValueChange={(v) =>
+                                  updateSet(bIdx, sIdx, { rpe: v === null ? '' : String(v) })
+                                }
                                 className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1.5 text-xs text-zinc-200 tabular-nums"
                               />
                             </div>
@@ -860,14 +861,14 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                     ))}
                   </select>
                   <div className="flex items-center gap-1.5">
-                    <input
-                      type="number"
+                    <NumericInput
                       min={1}
+                      fallbackOnBlur={20}
                       value={c.duration_min}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         setCardioRows((prev) =>
                           prev.map((row, i) =>
-                            i === idx ? { ...row, duration_min: Number(e.target.value) } : row
+                            i === idx ? { ...row, duration_min: v ?? 0 } : row
                           )
                         )
                       }
@@ -877,18 +878,17 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                     <span className="text-[11px] text-zinc-500">dk</span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <input
-                      type="number"
-                      step="0.1"
+                    <NumericInput
+                      allowDecimal
                       min={0}
                       value={c.distance_km ?? ''}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         setCardioRows((prev) =>
                           prev.map((row, i) =>
                             i === idx
                               ? {
                                   ...row,
-                                  distance_km: e.target.value ? Number(e.target.value) : null,
+                                  distance_km: v,
                                 }
                               : row
                           )
@@ -917,18 +917,17 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                     Sabah aç karnına (Fasted Cardio)
                   </label>
                   <div className="flex items-center gap-2">
-                    <input
-                      type="number"
+                    <NumericInput
                       min={0}
                       placeholder="Tahmini kcal"
                       value={c.kcal_est ?? ''}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         setCardioRows((prev) =>
                           prev.map((row, i) =>
                             i === idx
                               ? {
                                   ...row,
-                                  kcal_est: e.target.value ? Number(e.target.value) : null,
+                                  kcal_est: v,
                                 }
                               : row
                           )

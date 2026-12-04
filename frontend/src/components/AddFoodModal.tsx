@@ -11,6 +11,7 @@ import {
 } from '../lib/format';
 import { getCurrentTimeStr } from '../lib/api';
 import { useModalBehavior } from '../lib/useModal';
+import { NumericInput } from './NumericInput';
 
 interface AddFoodModalProps {
   food: Food;
@@ -44,7 +45,7 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
   // Ürünün kendi default_state'ini koru (pişmiş Lahmacun/Menemen "pişmiş", çiğ Pirinç/Tavuk "çiğ" açılır!)
   const [state, setState] = useState<FoodState>(food.default_state === 'cooked' ? 'cooked' : 'raw');
   const initialGrams = food.unit_grams && food.unit_grams > 0 ? food.unit_grams : 100;
-  const [gramsStr, setGramsStr] = useState<string>(String(initialGrams));
+  const [gramsVal, setGramsVal] = useState<number | null>(initialGrams);
   const [selectedMeasure, setSelectedMeasure] = useState<KitchenMeasure | null>(null);
   const [measureCount, setMeasureCount] = useState<number>(1);
   const [mealType, setMealType] = useState<MealType>(initialMealType);
@@ -56,10 +57,7 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
 
   const kitchenMeasures = useMemo(() => getKitchenMeasuresForFood(food), [food]);
 
-  const grams = useMemo(() => {
-    const parsed = parseFloat(gramsStr.replace(',', '.'));
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  }, [gramsStr]);
+  const grams = gramsVal !== null && Number.isFinite(gramsVal) && gramsVal > 0 ? gramsVal : 0;
 
   const preview = useMemo(() => previewFoodMacros(food, grams, state), [food, grams, state]);
 
@@ -72,7 +70,7 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
     setSelectedMeasure(measure);
     setMeasureCount(count);
     const totalG = Math.round(measure.grams * count * 10) / 10;
-    setGramsStr(String(totalG));
+    setGramsVal(totalG);
     const countText = Number.isInteger(count) ? String(count) : fmtNum(count, 1);
     setNotes(`${countText} ${measure.label.toLowerCase()}`);
   };
@@ -80,7 +78,7 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
   const applyUnitCount = (cnt: number) => {
     setSelectedMeasure(null);
     const g = Math.round((food.unit_grams || 0) * cnt * 10) / 10;
-    setGramsStr(String(g));
+    setGramsVal(g);
     if (food.unit_name) {
       setNotes(`${cnt} ${food.unit_name}`);
     }
@@ -195,16 +193,16 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
             )}
           </div>
           <div className="flex items-center gap-2">
-            <input
-              type="number"
+            <NumericInput
+              allowDecimal
               min={0.1}
-              step="any"
-              inputMode="decimal"
-              value={gramsStr}
-              onChange={(e) => {
-                setGramsStr(e.target.value);
+              max={10000}
+              value={gramsVal}
+              onValueChange={(v) => {
+                setGramsVal(v);
                 setSelectedMeasure(null);
               }}
+              placeholder="100"
               className="flex-1 rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-zinc-100 font-bold tabular-nums focus:outline-none focus:border-emerald-500"
               required
             />
@@ -233,7 +231,7 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedMeasure(null);
-                  setGramsStr(String(g));
+                  setGramsVal(g);
                 }}
                 className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
                   Math.abs(grams - g) < 0.05 && !selectedMeasure

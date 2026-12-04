@@ -27,6 +27,7 @@ import {
   getModelBadgeMeta,
 } from '../lib/format';
 import { MarkdownText } from '../components/MarkdownText';
+import { NumericInput } from '../components/NumericInput';
 
 interface WhatIfPageProps {
   selectedDate: string;
@@ -430,12 +431,13 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                     <p className="text-sm font-bold text-zinc-50">{selectedFood.name}</p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
-                      type="number"
+                    <NumericInput
+                      allowDecimal
                       min={1}
+                      max={5000}
                       value={grams}
-                      onChange={(e) => {
-                        const g = Math.max(0, Number(e.target.value));
+                      onValueChange={(v) => {
+                        const g = Math.max(0, v ?? 0);
                         setGrams(g);
                         setUnitCount(
                           selectedFood.unit_grams
@@ -490,51 +492,49 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
               <label className="text-[11px] text-emerald-400 font-semibold block mb-1">
                 Kalori (kcal)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 min={0}
                 value={customCalories}
-                onChange={(e) => setCustomCalories(Number(e.target.value))}
+                onValueChange={(v) => setCustomCalories(v ?? 0)}
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
               />
             </div>
             <div>
               <label className="text-[11px] text-cyan-400 font-semibold block mb-1">Protein (g)</label>
-              <input
-                type="number"
+              <NumericInput
+                allowDecimal
                 min={0}
                 value={customProtein}
-                onChange={(e) => setCustomProtein(Number(e.target.value))}
+                onValueChange={(v) => setCustomProtein(v ?? 0)}
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
               />
             </div>
             <div>
               <label className="text-[11px] text-amber-400 font-semibold block mb-1">Karb (g)</label>
-              <input
-                type="number"
+              <NumericInput
+                allowDecimal
                 min={0}
                 value={customCarbs}
-                onChange={(e) => setCustomCarbs(Number(e.target.value))}
+                onValueChange={(v) => setCustomCarbs(v ?? 0)}
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
               />
             </div>
             <div>
               <label className="text-[11px] text-rose-400 font-semibold block mb-1">Yağ (g)</label>
-              <input
-                type="number"
+              <NumericInput
+                allowDecimal
                 min={0}
                 value={customFat}
-                onChange={(e) => setCustomFat(Number(e.target.value))}
+                onValueChange={(v) => setCustomFat(v ?? 0)}
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
               />
             </div>
             <div className="col-span-2">
               <label className="text-[11px] text-zinc-400 block mb-1">Sodyum / Tuz (mg)</label>
-              <input
-                type="number"
+              <NumericInput
                 min={0}
                 value={customSodium}
-                onChange={(e) => setCustomSodium(Number(e.target.value))}
+                onValueChange={(v) => setCustomSodium(v ?? 0)}
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
               />
             </div>
@@ -764,16 +764,16 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                           {fmtNum(s.current_grams)}g
                         </span>
                         <ArrowRight className="w-3.5 h-3.5 text-emerald-400" />
-                        <input
-                          type="number"
+                        <NumericInput
+                          allowDecimal
                           min={0}
                           max={s.current_grams}
                           value={s.newG}
                           disabled={!s.checked}
-                          onChange={(e) =>
+                          onValueChange={(v) =>
                             setEditedAdjustments((prev) => ({
                               ...prev,
-                              [s.entry_id]: Math.max(0, Number(e.target.value)),
+                              [s.entry_id]: Math.max(0, v ?? 0),
                             }))
                           }
                           className="w-20 rounded-lg bg-zinc-950 border border-emerald-500/40 px-2 py-1 text-sm font-extrabold text-emerald-300 tabular-nums text-right"

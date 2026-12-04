@@ -4,6 +4,7 @@ import type { Profile, ProfileUpdateInput } from '../types/api';
 import { api } from '../lib/api';
 import { ACTIVITY_LABELS, MEAL_PATTERN_LABELS, fmtNum } from '../lib/format';
 import { useModalBehavior } from '../lib/useModal';
+import { NumericInput } from './NumericInput';
 
 interface OnboardingModalProps {
   profile: Profile;
@@ -207,62 +208,60 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               </div>
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Yaş</label>
-                <input
-                  type="number"
+                <NumericInput
                   min={14}
                   max={90}
                   value={form.age}
-                  onChange={(e) => setForm({ ...form, age: Number(e.target.value) })}
+                  onValueChange={(v) => setForm({ ...form, age: v ?? undefined })}
+                  placeholder="22"
                   className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
                 />
               </div>
 
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Boy (cm)</label>
-                <input
-                  type="number"
+                <NumericInput
                   min={130}
                   max={230}
                   value={form.height_cm}
-                  onChange={(e) => setForm({ ...form, height_cm: Number(e.target.value) })}
+                  onValueChange={(v) => setForm({ ...form, height_cm: v ?? undefined })}
+                  placeholder="178"
                   className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
                 />
               </div>
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Mevcut Kilo (kg)</label>
-                <input
-                  type="number"
-                  step="0.1"
+                <NumericInput
+                  allowDecimal
                   min={35}
                   max={250}
                   value={form.current_weight_kg}
-                  onChange={(e) => setForm({ ...form, current_weight_kg: Number(e.target.value) })}
+                  onValueChange={(v) => setForm({ ...form, current_weight_kg: v ?? undefined })}
+                  placeholder="76"
                   className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm font-bold text-zinc-100 tabular-nums"
                 />
               </div>
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Hedef Kilo (kg)</label>
-                <input
-                  type="number"
-                  step="0.1"
+                <NumericInput
+                  allowDecimal
                   min={35}
                   max={250}
                   value={form.target_weight_kg}
-                  onChange={(e) => setForm({ ...form, target_weight_kg: Number(e.target.value) })}
+                  onValueChange={(v) => setForm({ ...form, target_weight_kg: v ?? undefined })}
+                  placeholder="70"
                   className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm font-bold text-emerald-300 tabular-nums"
                 />
               </div>
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Haftalık Hız (kg)</label>
-                <input
-                  type="number"
-                  step="0.1"
+                <NumericInput
+                  allowDecimal
                   min={0}
                   max={1.2}
                   value={form.weekly_loss_target_kg}
-                  onChange={(e) =>
-                    setForm({ ...form, weekly_loss_target_kg: Number(e.target.value) })
-                  }
+                  onValueChange={(v) => setForm({ ...form, weekly_loss_target_kg: v ?? undefined })}
+                  placeholder="0.5"
                   className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
                 />
               </div>
@@ -329,26 +328,23 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               </div>
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Haftalık İdman Günü</label>
-                <input
-                  type="number"
+                <NumericInput
                   min={0}
                   max={7}
                   value={form.training_days_per_week}
-                  onChange={(e) =>
-                    setForm({ ...form, training_days_per_week: Number(e.target.value) })
-                  }
+                  onValueChange={(v) => setForm({ ...form, training_days_per_week: v ?? undefined })}
+                  placeholder="4"
                   className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
                 />
               </div>
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Günlük Adım Hedefi</label>
-                <input
-                  type="number"
-                  step="any"
+                <NumericInput
                   min={1000}
                   max={30000}
                   value={form.daily_step_goal}
-                  onChange={(e) => setForm({ ...form, daily_step_goal: Number(e.target.value) })}
+                  onValueChange={(v) => setForm({ ...form, daily_step_goal: v ?? undefined })}
+                  placeholder="10000"
                   className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
                 />
               </div>
