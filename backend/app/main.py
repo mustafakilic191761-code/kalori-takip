@@ -81,6 +81,37 @@ app.include_router(chat_ai.router)
 app.include_router(backup.router)
 
 
+_INDEX_HTML_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+_STATIC_ASSET_EXTENSIONS = frozenset(
+    {
+        ".js",
+        ".mjs",
+        ".css",
+        ".png",
+        ".svg",
+        ".json",
+        ".ico",
+        ".map",
+        ".woff",
+        ".woff2",
+    }
+)
+
+
+def _is_static_asset_request(full_path: str) -> bool:
+    normalized = full_path.strip("/")
+    if not normalized:
+        return False
+    if normalized == "assets" or normalized.startswith("assets/"):
+        return True
+    return Path(normalized).suffix.lower() in _STATIC_ASSET_EXTENSIONS
+
+
 def _mount_spa(application: FastAPI, dist_dir: Path) -> None:
     """Serve compiled frontend SPA if frontend/dist exists, with React Router fallback."""
     assets_dir = dist_dir / "assets"
@@ -103,6 +134,8 @@ def _mount_spa(application: FastAPI, dist_dir: Path) -> None:
             raise HTTPException(status_code=404, detail="API endpoint not found.")
 
         if not dist_dir.is_dir():
+            if _is_static_asset_request(full_path):
+                raise HTTPException(status_code=404, detail="Static asset not found.")
             return {
                 "app": "Kalori Takip API",
                 "status": "running",
@@ -110,18 +143,24 @@ def _mount_spa(application: FastAPI, dist_dir: Path) -> None:
                 "note": "frontend/dist henüz derlenmedi.",
             }
 
+        index_file = dist_dir / "index.html"
+
         if full_path:
             candidate = (dist_dir / full_path).resolve()
             try:
                 candidate.relative_to(dist_dir.resolve())
                 if candidate.is_file():
+                    if index_file.is_file() and candidate.samefile(index_file):
+                        return FileResponse(str(candidate), headers=_INDEX_HTML_HEADERS)
                     return FileResponse(str(candidate))
             except ValueError:
                 pass
 
-        index_file = dist_dir / "index.html"
+            if _is_static_asset_request(full_path):
+                raise HTTPException(status_code=404, detail="Static asset not found.")
+
         if index_file.is_file():
-            return FileResponse(str(index_file))
+            return FileResponse(str(index_file), headers=_INDEX_HTML_HEADERS)
         raise HTTPException(status_code=404, detail="index.html not found.")
 
 

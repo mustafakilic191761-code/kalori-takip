@@ -34,6 +34,39 @@
   </head>
   <body class="bg-[#09090b] text-zinc-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
     <div id="root"></div>
+    <script>
+      (function () {
+        function showBootError(msg) {
+          var root = document.getElementById('root');
+          if ((root && root.childElementCount > 0) || document.getElementById('boot-err-box')) return;
+          var box = document.createElement('div');
+          box.id = 'boot-err-box';
+          box.style.cssText = 'position:fixed;top:24px;left:16px;right:16px;margin:0 auto;max-width:420px;padding:16px;border-radius:12px;background:#18181b;border:1px solid #3f3f46;color:#f4f4f5;font:14px/1.5 system-ui,-apple-system,sans-serif;z-index:99999;box-shadow:0 10px 30px rgba(0,0,0,.6)';
+          var title = document.createElement('div');
+          title.style.cssText = 'font-weight:600;color:#f87171;margin-bottom:6px';
+          title.textContent = 'Uygulama başlatılamadı';
+          var text = document.createElement('pre');
+          text.style.cssText = 'margin:0 0 12px;white-space:pre-wrap;word-break:break-word;font-size:12px;color:#d4d4d8;background:#09090b;padding:8px;border-radius:8px;border:1px solid #27272a';
+          text.textContent = String(msg || 'Bilinmeyen hata');
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'Sayfayı Yenile';
+          btn.style.cssText = 'padding:8px 14px;border:0;border-radius:8px;background:#10b981;color:#09090b;font-weight:600;cursor:pointer';
+          btn.onclick = function () { location.reload(); };
+          box.appendChild(title);
+          box.appendChild(text);
+          box.appendChild(btn);
+          document.body.appendChild(box);
+        }
+        window.onerror = function (msg, _src, _line, _col, err) {
+          showBootError((err && err.message) || msg);
+        };
+        window.addEventListener('unhandledrejection', function (e) {
+          var r = e && e.reason;
+          showBootError((r && r.message) || r);
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
