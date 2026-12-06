@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import FRONTEND_DIST_DIR
-from app.db import init_db
+from app.db import close_db_pool, init_db
+
+logger = logging.getLogger(__name__)
 from app.routers import (
     admin,
     auth,
@@ -32,7 +35,10 @@ from app.routers import (
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     init_db()
-    yield
+    try:
+        yield
+    finally:
+        close_db_pool()
 
 
 app = FastAPI(
@@ -41,6 +47,15 @@ app = FastAPI(
     description="Çoklu kullanıcılı kalori/makro planlama, What-If dinamik dengeleme, ağırlık/antrenman ve AI Koç API'si.",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled server error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Sunucu içi beklenmeyen bir hata oluştu. Lütfen tekrar deneyin."},
+    )
 
 # Open CORS for Vite dev server (5173), LAN PWA, and cloud deployments
 app.add_middleware(

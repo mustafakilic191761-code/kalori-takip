@@ -30,6 +30,9 @@ TOKEN_TTL_SECONDS = 365 * 24 * 3600  # 365 days
 _USERNAME_RE = re.compile(r"^[a-z0-9_.-]{3,32}$")
 _RATE_LIMIT_LOCK = threading.Lock()
 _RATE_LIMIT_BUCKETS: dict[tuple[str, str], deque[float]] = {}
+_RATE_LIMIT_LAST_PRUNE: float = 0.0
+_RATE_LIMIT_PRUNE_INTERVAL_SEC: float = 300.0
+_RATE_LIMIT_PRUNE_THRESHOLD: int = 1000
 _DUMMY_PASSWORD_HASH: str | None = None
 
 
@@ -42,19 +45,43 @@ def _get_dummy_password_hash() -> str:
 
 def clear_rate_limits() -> None:
     """Clear in-memory auth rate limit counters (used by tests)."""
+    global _RATE_LIMIT_LAST_PRUNE
     with _RATE_LIMIT_LOCK:
         _RATE_LIMIT_BUCKETS.clear()
+        _RATE_LIMIT_LAST_PRUNE = 0.0
+
+
+def _prune_stale_rate_limit_buckets_locked(now_ts: float, window_sec: int) -> int:
+    """Remove expired timestamps and delete empty IP buckets (caller must hold _RATE_LIMIT_LOCK)."""
+    cutoff = now_ts - window_sec
+    stale_keys: list[tuple[str, str]] = []
+    for b_key, q in _RATE_LIMIT_BUCKETS.items():
+        while q and q[0] <= cutoff:
+            q.popleft()
+        if not q:
+            stale_keys.append(b_key)
+    for b_key in stale_keys:
+        del _RATE_LIMIT_BUCKETS[b_key]
+    return len(stale_keys)
 
 
 def check_auth_rate_limit(
     client_ip: str, bucket: str, max_attempts: int = 15, window_sec: int = 300
 ) -> None:
-    """Lightweight sliding-window IP rate limiter for public auth endpoints."""
+    """Lightweight sliding-window IP rate limiter for public auth endpoints with stale-bucket pruning."""
+    global _RATE_LIMIT_LAST_PRUNE
     if os.environ.get("KALORI_DISABLE_RATE_LIMIT") == "1":
         return
     now_ts = time.monotonic()
     key = (bucket, (client_ip or "unknown").strip())
     with _RATE_LIMIT_LOCK:
+        if (
+            now_ts - _RATE_LIMIT_LAST_PRUNE >= _RATE_LIMIT_PRUNE_INTERVAL_SEC
+            or len(_RATE_LIMIT_BUCKETS) >= _RATE_LIMIT_PRUNE_THRESHOLD
+        ):
+            _prune_stale_rate_limit_buckets_locked(now_ts, window_sec)
+            _RATE_LIMIT_LAST_PRUNE = now_ts
+
         q = _RATE_LIMIT_BUCKETS.setdefault(key, deque())
         cutoff = now_ts - window_sec
         while q and q[0] <= cutoff:

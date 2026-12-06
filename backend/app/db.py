@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import sqlite3
+import threading
 from contextlib import contextmanager
 from typing import Any, Iterator, Sequence
+
+logger = logging.getLogger(__name__)
+
+_PG_POOL_LOCK = threading.Lock()
+_PG_POOL: Any = None
+_PG_POOL_URL: str = ""
 
 from app.config import (
     get_database_url,
@@ -131,12 +139,42 @@ class DBCursor:
         return [DictRow(dict(r)) for r in rows]
 
 
+def _is_pg_operational_error(exc: BaseException) -> bool:
+    try:
+        import psycopg
+
+        return isinstance(exc, psycopg.OperationalError)
+    except Exception:
+        return False
+
+
+def _discard_pg_conn(raw_conn: Any, pool: Any | None) -> None:
+    """Close a broken PostgreSQL connection and return it to the pool so the slot is reclaimed."""
+    try:
+        raw_conn.close()
+    except Exception:
+        pass
+    if pool is not None:
+        try:
+            pool.putconn(raw_conn)
+        except Exception:
+            pass
+
+
 class DBConnection:
     """Unified connection wrapper supporting both SQLite and PostgreSQL seamlessly."""
 
-    def __init__(self, raw_conn: Any, engine: str) -> None:
+    def __init__(self, raw_conn: Any, engine: str, pool: Any | None = None) -> None:
         self._conn = raw_conn
         self.engine = engine
+        self._pool = pool
+        self._tx_dirty = False
+        self._broken = False
+
+    def _run_pg_execute(self, translated: str, pg_params: tuple[Any, ...] | None) -> Any:
+        if pg_params is None:
+            return self._conn.execute(translated)
+        return self._conn.execute(translated, pg_params)
 
     def execute(self, sql: str, params: Sequence[Any] | None = None) -> DBCursor:
         if self.engine == "sqlite":
@@ -149,11 +187,30 @@ class DBConnection:
         # If no params provided, revert %% -> % for parameterless DDL/DML
         if not has_params:
             translated = translated.replace("%%", "%")
-            cur = self._conn.execute(translated)
+            pg_params: tuple[Any, ...] | None = None
         else:
             pg_params = tuple(int(p) if isinstance(p, bool) else p for p in params)
-            cur = self._conn.execute(translated, pg_params)
 
+        try:
+            cur = self._run_pg_execute(translated, pg_params)
+        except Exception as exc:
+            if _is_pg_operational_error(exc) and not self._tx_dirty:
+                # Safe 1-time retry ONLY before any statement has succeeded in this transaction
+                logger.warning("PostgreSQL OperationalError on initial query; discarding broken conn and retrying once.")
+                _discard_pg_conn(self._conn, self._pool)
+                self._conn = _acquire_pg_raw_conn(self._pool)
+                try:
+                    cur = self._run_pg_execute(translated, pg_params)
+                except Exception as retry_exc:
+                    if _is_pg_operational_error(retry_exc):
+                        self._broken = True
+                    raise
+            else:
+                if _is_pg_operational_error(exc):
+                    self._broken = True
+                raise
+
+        self._tx_dirty = True
         last_id: int | None = None
         if expects_ret:
             ret_row = cur.fetchone()
@@ -172,8 +229,14 @@ class DBConnection:
             tuple(int(p) if isinstance(p, bool) else p for p in row)
             for row in seq_of_params
         ]
-        with self._conn.cursor() as cur:
-            cur.executemany(translated, coerced)
+        try:
+            with self._conn.cursor() as cur:
+                cur.executemany(translated, coerced)
+            self._tx_dirty = True
+        except Exception as exc:
+            if _is_pg_operational_error(exc):
+                self._broken = True
+            raise
 
     def executescript(self, sql_script: str) -> None:
         if self.engine == "sqlite":
@@ -182,7 +245,7 @@ class DBConnection:
         for stmt in sql_script.split(";"):
             clean = stmt.strip()
             if clean:
-                self._conn.execute(clean)
+                self.execute(clean)
 
     def table_exists(self, table: str) -> bool:
         if self.engine == "sqlite":
@@ -215,12 +278,34 @@ class DBConnection:
         return [str(r["column_name"]) for r in rows]
 
     def commit(self) -> None:
-        self._conn.commit()
+        try:
+            self._conn.commit()
+            self._tx_dirty = False
+        except Exception as exc:
+            if self.engine == "postgres" and _is_pg_operational_error(exc):
+                self._broken = True
+            raise
 
     def rollback(self) -> None:
-        self._conn.rollback()
+        try:
+            self._conn.rollback()
+        except Exception as exc:
+            if self.engine == "postgres" and _is_pg_operational_error(exc):
+                self._broken = True
+            raise
+        finally:
+            self._tx_dirty = False
 
     def close(self) -> None:
+        if self.engine == "postgres" and self._pool is not None:
+            if self._broken or getattr(self._conn, "closed", False):
+                _discard_pg_conn(self._conn, self._pool)
+            else:
+                try:
+                    self._pool.putconn(self._conn)
+                except Exception:
+                    _discard_pg_conn(self._conn, None)
+            return
         self._conn.close()
 
 
@@ -567,14 +652,73 @@ def _build_schema_statements(engine: str) -> list[str]:
     ]
 
 
+def _get_pg_pool() -> Any:
+    """Return process-wide thread-safe singleton psycopg_pool.ConnectionPool for PostgreSQL."""
+    global _PG_POOL, _PG_POOL_URL
+    url = get_database_url()
+    with _PG_POOL_LOCK:
+        if _PG_POOL is not None and _PG_POOL_URL == url:
+            return _PG_POOL
+        if _PG_POOL is not None:
+            try:
+                _PG_POOL.close()
+            except Exception:
+                pass
+            _PG_POOL = None
+            _PG_POOL_URL = ""
+
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+
+        _PG_POOL = ConnectionPool(
+            conninfo=url,
+            min_size=1,
+            max_size=6,
+            check=ConnectionPool.check_connection,
+            kwargs={"row_factory": dict_row, "autocommit": False, "connect_timeout": 10},
+            open=True,
+        )
+        _PG_POOL_URL = url
+        return _PG_POOL
+
+
+def close_db_pool() -> None:
+    """Cleanly close the PostgreSQL connection pool on application shutdown."""
+    global _PG_POOL, _PG_POOL_URL
+    with _PG_POOL_LOCK:
+        pool = _PG_POOL
+        _PG_POOL = None
+        _PG_POOL_URL = ""
+    if pool is not None:
+        try:
+            pool.close()
+        except Exception:
+            logger.exception("Error while closing PostgreSQL connection pool.")
+
+
+def _acquire_pg_raw_conn(pool: Any | None) -> Any:
+    """Acquire a raw PostgreSQL connection from pool (or direct connect) with 1-time OperationalError retry."""
+    if pool is not None:
+        try:
+            return pool.getconn(timeout=15.0)
+        except Exception as exc:
+            if _is_pg_operational_error(exc):
+                logger.warning("PostgreSQL OperationalError acquiring pooled conn; retrying once.")
+                return pool.getconn(timeout=15.0)
+            raise
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    url = get_database_url()
+    return psycopg.connect(url, row_factory=dict_row, autocommit=False, connect_timeout=10)
+
+
 def _connect() -> DBConnection:
     if is_postgres():
-        import psycopg
-        from psycopg.rows import dict_row
-
-        url = get_database_url()
-        raw_conn = psycopg.connect(url, row_factory=dict_row, autocommit=False, connect_timeout=10)
-        return DBConnection(raw_conn, "postgres")
+        pool = _get_pg_pool()
+        raw_conn = _acquire_pg_raw_conn(pool)
+        return DBConnection(raw_conn, "postgres", pool=pool)
 
     db_path = get_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -594,7 +738,10 @@ def get_conn() -> Iterator[DBConnection]:
         yield conn
         conn.commit()
     except Exception:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         raise
     finally:
         conn.close()
