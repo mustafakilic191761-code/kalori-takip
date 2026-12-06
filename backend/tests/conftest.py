@@ -25,15 +25,16 @@ _ENV_VARS_TO_ISOLATE = (
 @pytest.fixture()
 def raw_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """Unauthenticated TestClient backed by a fresh isolated SQLite DB."""
+    # Import config/db/main first so module-level load_dotenv_if_present() runs before monkeypatch clears env vars
+    from app.db import init_db
+    from app.main import app
+    from app.services.auth_service import clear_rate_limits
+
     db_file = tmp_path / "test_kalori.db"
     for var in _ENV_VARS_TO_ISOLATE:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("KALORI_DB_PATH", str(db_file))
     monkeypatch.setenv("KALORI_DISABLE_RATE_LIMIT", "1")
-
-    from app.db import init_db
-    from app.main import app
-    from app.services.auth_service import clear_rate_limits
 
     clear_rate_limits()
     init_db()

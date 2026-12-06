@@ -20,7 +20,13 @@ from app.utils import get_local_network_urls
 router = APIRouter(prefix="/api", tags=["health"])
 
 
-@router.get("/health", response_model=HealthResponse)
+@router.api_route("/ping", methods=["GET", "HEAD"])
+def ping() -> dict[str, Any]:
+    """Ultra-lightweight zero-DB keep-alive endpoint for uptime monitors (GET & HEAD)."""
+    return {"ok": True, "status": "awake"}
+
+
+@router.api_route("/health", methods=["GET", "HEAD"], response_model=HealthResponse)
 def health_check() -> Any:
     db_ok = False
     db_engine = "postgres" if is_postgres() else "sqlite"
