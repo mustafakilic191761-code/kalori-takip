@@ -92,6 +92,15 @@ function formatShortTimestamp(iso?: string | null): string {
   }).format(dt);
 }
 
+type GoalMode = 'cut' | 'maintain' | 'bulk';
+
+function goalModeFromWeeklyLoss(val?: number | null): GoalMode {
+  const n = Number(val ?? 0);
+  if (n > 0.001) return 'cut';
+  if (n < -0.001) return 'bulk';
+  return 'maintain';
+}
+
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   user,
   profile,
@@ -123,6 +132,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   // Profile State
   const [pForm, setPForm] = useState<ProfileUpdateInput>({});
+  const [goalMode, setGoalMode] = useState<GoalMode>('cut');
+  const [weeklySpeed, setWeeklySpeed] = useState<number>(0.5);
   const [savingProfile, setSavingProfile] = useState(false);
 
   // AI Settings State
@@ -180,6 +191,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   useEffect(() => {
     if (profile) {
+      const mode = goalModeFromWeeklyLoss(profile.weekly_loss_target_kg);
+      const absSpeed = Math.abs(profile.weekly_loss_target_kg ?? 0);
+      setGoalMode(mode);
+      setWeeklySpeed(absSpeed > 0 ? absSpeed : mode === 'bulk' ? 0.25 : 0.5);
       setPForm({
         name: profile.name,
         age: profile.age,
@@ -205,6 +220,40 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       });
     }
   }, [profile]);
+
+  const handleGoalModeChange = (next: GoalMode) => {
+    setGoalMode(next);
+    if (next === 'maintain') {
+      setPForm((prev) => ({ ...prev, weekly_loss_target_kg: 0 }));
+      return;
+    }
+    if (next === 'cut') {
+      const speed = Math.round(Math.min(2.0, Math.max(0.1, weeklySpeed || 0.5)) * 100) / 100;
+      setWeeklySpeed(speed);
+      setPForm((prev) => ({ ...prev, weekly_loss_target_kg: speed }));
+      return;
+    }
+    const baseBulk = weeklySpeed > 1.5 || weeklySpeed < 0.1 ? 0.25 : weeklySpeed;
+    const speed = Math.round(Math.min(1.5, Math.max(0.1, baseBulk)) * 100) / 100;
+    setWeeklySpeed(speed);
+    setPForm((prev) => ({ ...prev, weekly_loss_target_kg: -speed }));
+  };
+
+  const handleSpeedChange = (v: number | null) => {
+    if (goalMode === 'maintain') return;
+    const maxSpeed = goalMode === 'cut' ? 2.0 : 1.5;
+    if (v === null) {
+      setWeeklySpeed(0);
+      setPForm((prev) => ({ ...prev, weekly_loss_target_kg: 0 }));
+      return;
+    }
+    const clamped = Math.round(Math.min(maxSpeed, Math.max(0, v)) * 100) / 100;
+    setWeeklySpeed(clamped);
+    setPForm((prev) => ({
+      ...prev,
+      weekly_loss_target_kg: goalMode === 'cut' ? clamped : -clamped,
+    }));
+  };
 
   useEffect(() => {
     setLoadingAi(true);
@@ -243,7 +292,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const rate = Number(pForm.weekly_loss_target_kg) || 0;
     const pctBw = bw > 0 ? (rate / bw) * 100 : 0;
     const clientWarn =
-      rate > bw * 0.0085
+      rate > 0 && rate > bw * 0.0085
         ? `Seçtiğin hız agresif (haftada vücut ağırlığının %${fmtNum(
             pctBw,
             2
@@ -258,7 +307,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     return {
       low,
       high,
-      warning: sameAsSaved ? profile?.deficit_warning || clientWarn : clientWarn,
+      warning: rate > 0 ? (sameAsSaved ? profile?.deficit_warning || clientWarn : clientWarn) : null,
     };
   }, [
     pForm.current_weight_kg,
@@ -475,8 +524,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     e.preventDefault();
     setSavingProfile(true);
     try {
+      let signedWeekly = 0;
+      if (goalMode === 'cut') {
+        const mag = Math.abs(pForm.weekly_loss_target_kg ?? weeklySpeed ?? 0.5);
+        signedWeekly = Math.round(Math.min(2.0, Math.max(0.1, mag || 0.5)) * 100) / 100;
+      } else if (goalMode === 'bulk') {
+        const mag = Math.abs(pForm.weekly_loss_target_kg ?? weeklySpeed ?? 0.25);
+        signedWeekly = -Math.round(Math.min(1.5, Math.max(0.1, mag || 0.25)) * 100) / 100;
+      }
       const payload: ProfileUpdateInput = {
         ...pForm,
+        weekly_loss_target_kg: signedWeekly,
         age: pForm.age != null ? Math.round(pForm.age) : undefined,
         training_days_per_week:
           pForm.training_days_per_week != null
@@ -1387,15 +1445,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             />
           </div>
           <div>
-            <label className="text-xs text-zinc-400 block mb-1">Haftalık Hız (kg)</label>
+            <label className="text-xs text-zinc-400 block mb-1">
+              {goalMode === 'bulk'
+                ? 'Haftalık Alım (kg)'
+                : goalMode === 'maintain'
+                ? 'Haftalık Değişim (kg)'
+                : 'Haftalık Hız (kg)'}
+            </label>
             <NumericInput
               allowDecimal
-              min={0}
-              max={1.2}
-              value={pForm.weekly_loss_target_kg}
-              onValueChange={(v) => setPForm({ ...pForm, weekly_loss_target_kg: v ?? undefined })}
-              placeholder="0.5"
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums"
+              min={goalMode === 'maintain' ? 0 : 0.1}
+              max={goalMode === 'cut' ? 2.0 : goalMode === 'bulk' ? 1.5 : 0}
+              disabled={goalMode === 'maintain'}
+              fallbackOnBlur={goalMode === 'cut' ? 0.5 : goalMode === 'bulk' ? 0.25 : 0}
+              value={goalMode === 'maintain' ? 0 : weeklySpeed || null}
+              onValueChange={handleSpeedChange}
+              placeholder={goalMode === 'bulk' ? '0.25' : goalMode === 'maintain' ? '0' : '0.5'}
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 tabular-nums disabled:opacity-50"
             />
           </div>
           <div>
@@ -1411,31 +1477,105 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         </div>
 
+        {/* 3'lü Hedef Mod Seçicisi: Kilo Ver / Koru / Kilo Al */}
+        <div className="space-y-2">
+          <label className="text-xs text-zinc-400 block">Hedef Modu</label>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                {
+                  id: 'cut',
+                  label: 'Kilo Ver',
+                  sub: 'Kalori açığı',
+                  active: 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300',
+                },
+                {
+                  id: 'maintain',
+                  label: 'Koru',
+                  sub: 'TDEE dengesi',
+                  active: 'bg-cyan-500/20 border-cyan-500/60 text-cyan-300',
+                },
+                {
+                  id: 'bulk',
+                  label: 'Kilo Al',
+                  sub: 'Kalori fazlası',
+                  active: 'bg-amber-500/20 border-amber-500/60 text-amber-300',
+                },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => handleGoalModeChange(m.id)}
+                className={`px-3 py-2 rounded-xl border text-left transition-colors ${
+                  goalMode === m.id
+                    ? m.active
+                    : 'bg-zinc-950/90 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <p className="text-xs font-bold">{m.label}</p>
+                <p className="text-[10px] opacity-80">{m.sub}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* ISSN / Eric Helms Speed Guide */}
         <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-3 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-cyan-300 flex items-center gap-1.5">
-              <Info className="w-3.5 h-3.5 shrink-0" />
-              ISSN / Eric Helms Hız Rehberi ({fmtNum(pForm.current_weight_kg, 1)} kg için ideal:{' '}
-              {fmtNum(speedGuide.low, 1)}–{fmtNum(speedGuide.high, 1)} kg/hafta)
-            </span>
-            <div className="flex items-center gap-1">
-              {[0.4, speedGuide.high, 0.7].map((val) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setPForm({ ...pForm, weekly_loss_target_kg: val })}
-                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
-                    Math.abs((pForm.weekly_loss_target_kg ?? 0) - val) < 0.05
-                      ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                  }`}
-                >
-                  {fmtNum(val, 1)} kg/hf
-                </button>
-              ))}
+          {goalMode === 'cut' ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-cyan-300 flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5 shrink-0" />
+                ISSN / Eric Helms Hız Rehberi ({fmtNum(pForm.current_weight_kg, 1)} kg için ideal:{' '}
+                {fmtNum(speedGuide.low, 1)}–{fmtNum(speedGuide.high, 1)} kg/hafta)
+              </span>
+              <div className="flex items-center gap-1">
+                {[0.4, speedGuide.high, 0.7].map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => handleSpeedChange(val)}
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                      Math.abs((pForm.weekly_loss_target_kg ?? 0) - val) < 0.05
+                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {fmtNum(val, 1)} kg/hf
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          ) : goalMode === 'maintain' ? (
+            <p className="text-[11px] text-cyan-300 flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5 shrink-0" />
+              Kilo koruma modunda haftalık hedef <strong>0 kg</strong> olarak kaydedilir ve günlük
+              kalori hedefin TDEE&apos;ye eşitlenir.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-amber-300 flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5 shrink-0" />
+                Temiz Kas Artışı (Lean Bulk) için ideal: 0.2–0.4 kg/hafta (+220–440 kcal/gün)
+              </span>
+              <div className="flex items-center gap-1">
+                {[0.2, 0.3, 0.5].map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => handleSpeedChange(val)}
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                      Math.abs((pForm.weekly_loss_target_kg ?? 0) + val) < 0.05
+                        ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    +{fmtNum(val, 1)} kg/hf
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {speedGuide.warning && (
             <div className="rounded-lg bg-amber-500/12 border border-amber-500/35 p-2.5 flex items-start gap-2 text-xs text-amber-200">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />

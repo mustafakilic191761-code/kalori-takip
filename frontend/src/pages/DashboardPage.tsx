@@ -90,6 +90,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       if (patch.steps !== undefined) {
         setStepsInput(String(optimistic.steps));
       }
+      if (patch.sleep_hours !== undefined) {
+        setSleepInput(optimistic.sleep_hours != null ? String(optimistic.sleep_hours) : '');
+      }
 
       const seq = ++metricReqSeqRef.current;
       try {
@@ -382,11 +385,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <NumericInput
                     min={0}
                     max={100000}
+                    fallbackOnBlur={0}
                     value={stepsInput === '' ? null : Number(stepsInput)}
                     onValueChange={(v) => setStepsInput(v === null ? '' : String(v))}
-                    onBlur={() => {
-                      const val = Math.max(0, Number(stepsInput) || 0);
-                      if (val !== steps) updateMetric({ steps: val });
+                    onBlur={(e) => {
+                      const rawStr = e.currentTarget.value.trim().replace(',', '.');
+                      const parsed = rawStr === '' ? 0 : Number(rawStr);
+                      const clamped = Number.isFinite(parsed)
+                        ? Math.round(Math.min(100000, Math.max(0, parsed)))
+                        : 0;
+                      setStepsInput(String(clamped));
+                      if (clamped !== steps) updateMetric({ steps: clamped });
                     }}
                     placeholder="0"
                     className="w-24 bg-transparent text-xl font-extrabold tabular-nums text-zinc-100 focus:outline-none border-b border-zinc-800 focus:border-emerald-500"
@@ -402,13 +411,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
-                  onClick={() => updateMetric((cur) => ({ steps: (cur.steps || 0) + 1000 }))}
+                  onClick={() =>
+                    updateMetric((cur) => ({ steps: Math.min(100000, (cur.steps || 0) + 1000) }))
+                  }
                   className="py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-bold text-emerald-300 active:scale-95"
                 >
                   +1.000 adım
                 </button>
                 <button
-                  onClick={() => updateMetric((cur) => ({ steps: (cur.steps || 0) + 2500 }))}
+                  onClick={() =>
+                    updateMetric((cur) => ({ steps: Math.min(100000, (cur.steps || 0) + 2500) }))
+                  }
                   className="py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 active:scale-95"
                 >
                   +2.500 adım
@@ -434,9 +447,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   placeholder="7.5"
                   value={sleepInput === '' ? null : Number(sleepInput)}
                   onValueChange={(v) => setSleepInput(v === null ? '' : String(v))}
-                  onBlur={() => {
-                    const val = sleepInput.trim() !== '' ? Number(sleepInput) : null;
-                    updateMetric({ sleep_hours: val });
+                  onBlur={(e) => {
+                    const rawStr = e.currentTarget.value.trim().replace(',', '.');
+                    if (rawStr === '') {
+                      setSleepInput('');
+                      if (day.metrics?.sleep_hours != null) updateMetric({ sleep_hours: null });
+                      return;
+                    }
+                    const parsed = Number(rawStr);
+                    if (!Number.isFinite(parsed)) {
+                      const prev = day.metrics?.sleep_hours ?? null;
+                      setSleepInput(prev != null ? String(prev) : '');
+                      return;
+                    }
+                    const clamped = Math.round(Math.min(24, Math.max(0, parsed)) * 10) / 10;
+                    setSleepInput(String(clamped));
+                    if (clamped !== day.metrics?.sleep_hours) {
+                      updateMetric({ sleep_hours: clamped });
+                    }
                   }}
                   className="w-20 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-base font-bold text-zinc-100 tabular-nums focus:outline-none focus:border-violet-400"
                 />

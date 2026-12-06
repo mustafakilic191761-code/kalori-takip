@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -69,6 +69,7 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
   const [searching, setSearching] = useState(false);
   const [selectedFood, setSelectedFood] = useState<Food | null>(null);
   const [grams, setGrams] = useState<number>(260);
+  const lastValidGramsRef = useRef<number>(260);
   const [unitCount, setUnitCount] = useState<number | null>(2);
 
   // Custom entry state
@@ -112,11 +113,14 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
   const handleSelectFood = (food: Food, defaultUnits = 1) => {
     setSelectedFood(food);
     if (food.unit_grams && food.unit_grams > 0) {
+      const nextGrams = Math.max(1, Math.min(5000, Math.round(food.unit_grams * defaultUnits)));
       setUnitCount(defaultUnits);
-      setGrams(Math.round(food.unit_grams * defaultUnits));
+      setGrams(nextGrams);
+      lastValidGramsRef.current = nextGrams;
     } else {
       setUnitCount(null);
       setGrams(150);
+      lastValidGramsRef.current = 150;
     }
   };
 
@@ -189,7 +193,14 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
         onToast('error', 'Lütfen katalogdan bir besin seç veya Serbest Giriş moduna geç.');
         return;
       }
-      await runSimulationWithFood(selectedFood, grams, unitCount);
+      const safeGrams =
+        Number.isFinite(grams) && grams >= 1
+          ? Math.min(5000, grams)
+          : Math.max(1, lastValidGramsRef.current || 100);
+      if (safeGrams !== grams) {
+        setGrams(safeGrams);
+      }
+      await runSimulationWithFood(selectedFood, safeGrams, unitCount);
       return;
     }
 
@@ -435,13 +446,34 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                       allowDecimal
                       min={1}
                       max={5000}
+                      fallbackOnBlur={lastValidGramsRef.current || 100}
                       value={grams}
                       onValueChange={(v) => {
-                        const g = Math.max(0, v ?? 0);
-                        setGrams(g);
+                        if (v === null || !Number.isFinite(v)) return;
+                        const clamped = Math.min(5000, Math.max(0, v));
+                        if (clamped >= 1) {
+                          lastValidGramsRef.current = clamped;
+                        }
+                        setGrams(clamped);
+                        setUnitCount(
+                          selectedFood.unit_grams && clamped > 0
+                            ? Math.round((clamped / selectedFood.unit_grams) * 100) / 100
+                            : null
+                        );
+                      }}
+                      onBlur={(e) => {
+                        const rawStr = e.currentTarget.value.trim().replace(',', '.');
+                        const parsed = Number(rawStr);
+                        const fallback = Math.max(1, Math.min(5000, lastValidGramsRef.current || 100));
+                        const safe =
+                          rawStr === '' || !Number.isFinite(parsed) || parsed < 1
+                            ? fallback
+                            : Math.min(5000, parsed);
+                        lastValidGramsRef.current = safe;
+                        setGrams(safe);
                         setUnitCount(
                           selectedFood.unit_grams
-                            ? Math.round((g / selectedFood.unit_grams) * 100) / 100
+                            ? Math.round((safe / selectedFood.unit_grams) * 100) / 100
                             : null
                         );
                       }}
@@ -458,8 +490,13 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                         key={cnt}
                         type="button"
                         onClick={() => {
+                          const nextGrams = Math.max(
+                            1,
+                            Math.min(5000, Math.round((selectedFood.unit_grams || 0) * cnt))
+                          );
                           setUnitCount(cnt);
-                          setGrams(Math.round((selectedFood.unit_grams || 0) * cnt));
+                          setGrams(nextGrams);
+                          lastValidGramsRef.current = nextGrams;
                         }}
                         className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors ${
                           unitCount === cnt
@@ -768,14 +805,29 @@ export const WhatIfPage: React.FC<WhatIfPageProps> = ({
                           allowDecimal
                           min={0}
                           max={s.current_grams}
+                          fallbackOnBlur={s.suggested_grams}
                           value={s.newG}
                           disabled={!s.checked}
-                          onValueChange={(v) =>
+                          onValueChange={(v) => {
+                            if (v === null || !Number.isFinite(v)) return;
+                            const clamped = Math.min(s.current_grams, Math.max(0, v));
                             setEditedAdjustments((prev) => ({
                               ...prev,
-                              [s.entry_id]: Math.max(0, v ?? 0),
-                            }))
-                          }
+                              [s.entry_id]: clamped,
+                            }));
+                          }}
+                          onBlur={(e) => {
+                            const rawStr = e.currentTarget.value.trim().replace(',', '.');
+                            const parsed = Number(rawStr);
+                            const safe =
+                              rawStr === '' || !Number.isFinite(parsed)
+                                ? s.suggested_grams
+                                : Math.min(s.current_grams, Math.max(0, parsed));
+                            setEditedAdjustments((prev) => ({
+                              ...prev,
+                              [s.entry_id]: safe,
+                            }));
+                          }}
                           className="w-20 rounded-lg bg-zinc-950 border border-emerald-500/40 px-2 py-1 text-sm font-extrabold text-emerald-300 tabular-nums text-right"
                         />
                         <span className="text-xs font-bold text-amber-300 tabular-nums min-w-[52px]">

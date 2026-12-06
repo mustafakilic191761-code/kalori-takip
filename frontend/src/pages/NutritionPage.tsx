@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookmarkPlus,
   Check,
@@ -44,6 +44,23 @@ const MARKET_FILTERS = [
   'Özel',
 ];
 
+const PAGE_SIZE = 40;
+
+function normalizeTr(text: string | null | undefined): string {
+  if (!text) return '';
+  return text
+    .replace(/İ/g, 'i')
+    .replace(/I/g, 'i')
+    .replace(/ı/g, 'i')
+    .toLowerCase()
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .trim();
+}
+
 export const NutritionPage: React.FC<NutritionPageProps> = ({
   selectedDate,
   profileVersion,
@@ -51,13 +68,13 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
   onToast,
 }) => {
   const [subTab, setSubTab] = useState<'catalog' | 'templates'>('catalog');
-  const [foods, setFoods] = useState<Food[]>([]);
-  const [allCategories, setAllCategories] = useState<string[]>(SEED_FOOD_CATEGORIES);
+  const [allFoods, setAllFoods] = useState<Food[]>([]);
   const [loadingFoods, setLoadingFoods] = useState(true);
   const [query, setQuery] = useState('');
   const [market, setMarket] = useState('Tümü');
   const [category, setCategory] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const [selectedFood, setSelectedFood] = useState<Food | null>(null);
   const [customModalOpen, setCustomModalOpen] = useState(false);
@@ -69,39 +86,85 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
   const [newTplName, setNewTplName] = useState('');
   const [sourceMealType, setSourceMealType] = useState<MealType>(initialMealType);
 
-  // Load unfiltered category list ONCE so choosing a category never wipes out other options!
-  useEffect(() => {
-    api
-      .getFoods()
-      .then((all) => {
-        const set = new Set<string>(SEED_FOOD_CATEGORIES);
-        all.forEach((f) => f.category && set.add(f.category));
-        setAllCategories(Array.from(set).sort((a, b) => a.localeCompare(b, 'tr')));
-      })
-      .catch(() => {});
-  }, []);
-
+  // Single /api/foods fetch for catalog + derived categories
   const loadFoods = useCallback(async () => {
     setLoadingFoods(true);
     try {
-      const list = await api.getFoods({
-        q: query.trim() || undefined,
-        market: market === 'Tümü' ? undefined : market,
-        category: category || undefined,
-        favorites_only: favoritesOnly,
-      });
-      setFoods(list);
-      if (!query.trim() && market === 'Tümü' && !category && !favoritesOnly && list.length > 0) {
-        const set = new Set<string>(SEED_FOOD_CATEGORIES);
-        list.forEach((f) => f.category && set.add(f.category));
-        setAllCategories(Array.from(set).sort((a, b) => a.localeCompare(b, 'tr')));
-      }
+      const list = await api.getFoods();
+      setAllFoods(list);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Besin kataloğu yüklenemedi.');
     } finally {
       setLoadingFoods(false);
     }
-  }, [query, market, category, favoritesOnly, onToast]);
+  }, [onToast]);
+
+  useEffect(() => {
+    loadFoods();
+  }, [loadFoods]);
+
+  // Reset pagination to first 40 whenever any filter or search changes
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [query, market, category, favoritesOnly]);
+
+  const allCategories = useMemo(() => {
+    const set = new Set<string>(SEED_FOOD_CATEGORIES);
+    allFoods.forEach((f) => {
+      if (f.category) set.add(f.category);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr'));
+  }, [allFoods]);
+
+  const filteredFoods = useMemo(() => {
+    const catNorm = normalizeTr(category);
+    const mktNorm = market === 'Tümü' ? '' : normalizeTr(market);
+    const qNorm = normalizeTr(query);
+    const qTokens = qNorm ? qNorm.split(/\s+/).filter(Boolean) : [];
+
+    const matched: Array<{ score: number; food: Food }> = [];
+    for (const food of allFoods) {
+      if (favoritesOnly && !food.is_favorite) continue;
+      if (catNorm && !normalizeTr(food.category).includes(catNorm)) continue;
+      if (mktNorm && !normalizeTr(food.market_tag).includes(mktNorm)) continue;
+
+      let score = 0;
+      if (qTokens.length > 0) {
+        const nameN = normalizeTr(food.name);
+        const haystack = [
+          nameN,
+          normalizeTr(food.brand),
+          normalizeTr(food.market_tag),
+          normalizeTr(food.category),
+        ].join(' ');
+        if (!qTokens.every((tok) => haystack.includes(tok))) continue;
+        if (nameN.startsWith(qNorm)) {
+          score = -3;
+        } else if (nameN.includes(qNorm)) {
+          score = -2;
+        } else {
+          score = -1;
+        }
+      }
+      matched.push({ score, food });
+    }
+
+    if (qTokens.length > 0) {
+      matched.sort((a, b) => {
+        if (a.score !== b.score) return a.score - b.score;
+        if (a.food.is_favorite !== b.food.is_favorite) return a.food.is_favorite ? -1 : 1;
+        return a.food.name.localeCompare(b.food.name, 'tr');
+      });
+    }
+
+    return matched.map((m) => m.food);
+  }, [allFoods, query, market, category, favoritesOnly]);
+
+  const visibleFoods = useMemo(
+    () => filteredFoods.slice(0, visibleCount),
+    [filteredFoods, visibleCount]
+  );
+  const remainingCount = Math.max(0, filteredFoods.length - visibleFoods.length);
 
   const loadTemplatesAndDay = useCallback(async () => {
     setLoadingTemplates(true);
@@ -117,13 +180,6 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
   }, [selectedDate, onToast]);
 
   useEffect(() => {
-    const t = setTimeout(() => {
-      loadFoods();
-    }, 180);
-    return () => clearTimeout(t);
-  }, [loadFoods]);
-
-  useEffect(() => {
     loadTemplatesAndDay();
   }, [loadTemplatesAndDay, profileVersion]);
 
@@ -131,7 +187,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
     e.stopPropagation();
     try {
       const updated = await api.toggleFavoriteFood(food.id);
-      setFoods((prev) =>
+      setAllFoods((prev) =>
         prev.map((item) =>
           item.id === food.id
             ? { ...item, is_favorite: updated?.is_favorite ?? !item.is_favorite }
@@ -147,7 +203,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
     e.stopPropagation();
     try {
       await api.deleteFood(food.id);
-      setFoods((prev) => prev.filter((item) => item.id !== food.id));
+      setAllFoods((prev) => prev.filter((item) => item.id !== food.id));
       onToast('info', `"${food.name}" özel besini silindi.`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Özel besin silinemedi.');
@@ -365,7 +421,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
               <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
               Besinler yükleniyor...
             </div>
-          ) : foods.length === 0 ? (
+          ) : filteredFoods.length === 0 ? (
             <div className="card-athletic rounded-2xl p-8 text-center space-y-2.5">
               <p className="text-sm font-semibold text-zinc-300">
                 Aramanla eşleşen besin bulunamadı.
@@ -396,12 +452,14 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
               </div>
             </div>
           ) : (
-            <div className="space-y-2">
-              <p className="text-xs text-zinc-500 px-1">
-                {foods.length} besin listeleniyor • Eklemek için bir ürüne tıkla (gram, birim veya tutam/kaşık/bardak)
+            <div className="space-y-2.5">
+              <p className="text-xs text-zinc-500 px-1 tabular-nums">
+                {filteredFoods.length} besin bulundu
+                {remainingCount > 0 ? ` (${visibleFoods.length} gösteriliyor)` : ''} • Eklemek için
+                bir ürüne tıkla (gram, birim veya tutam/kaşık/bardak)
               </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {foods.map((food) => (
+                {visibleFoods.map((food) => (
                   <div
                     key={food.id}
                     onClick={() => setSelectedFood(food)}
@@ -495,6 +553,18 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                   </div>
                 ))}
               </div>
+              {remainingCount > 0 && (
+                <div className="pt-2 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                    className="px-5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition-colors active:scale-[0.99] tabular-nums"
+                  >
+                    Daha Fazla Göster (+{Math.min(PAGE_SIZE, remainingCount)} • {remainingCount}{' '}
+                    kaldı)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
