@@ -21,12 +21,14 @@ router = APIRouter(prefix="/api", tags=["health"])
 
 
 @router.api_route("/ping", methods=["GET", "HEAD"])
+@router.api_route("/ping/", methods=["GET", "HEAD"], include_in_schema=False)
 def ping() -> dict[str, Any]:
     """Ultra-lightweight zero-DB keep-alive endpoint for uptime monitors (GET & HEAD)."""
     return {"ok": True, "status": "awake"}
 
 
 @router.api_route("/health", methods=["GET", "HEAD"], response_model=HealthResponse)
+@router.api_route("/health/", methods=["GET", "HEAD"], response_model=HealthResponse, include_in_schema=False)
 def health_check() -> Any:
     db_ok = False
     db_engine = "postgres" if is_postgres() else "sqlite"

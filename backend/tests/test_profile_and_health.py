@@ -17,9 +17,13 @@ def test_health_and_spa(client: TestClient) -> None:
     assert isinstance(data["local_network_urls"], list)
     assert len(data["local_network_urls"]) >= 1
 
-    # HEAD /api/health and GET/HEAD /api/ping for uptime/keep-alive monitors
+    # HEAD /api/health, trailing-slash /api/health/, and GET/HEAD /api/ping(/ ) for uptime/keep-alive monitors
     res_head_health = client.head("/api/health")
     assert res_head_health.status_code == 200
+
+    res_slash_health = client.get("/api/health/")
+    assert res_slash_health.status_code == 200
+    assert res_slash_health.json()["status"] == "ok"
 
     res_ping_get = client.get("/api/ping")
     assert res_ping_get.status_code == 200
@@ -27,6 +31,10 @@ def test_health_and_spa(client: TestClient) -> None:
 
     res_ping_head = client.head("/api/ping")
     assert res_ping_head.status_code == 200
+
+    res_ping_slash = client.get("/api/ping/")
+    assert res_ping_slash.status_code == 200
+    assert res_ping_slash.json() == {"ok": True, "status": "awake"}
 
     # Unknown /api path returns 404 JSON rather than SPA index.html
     res_404 = client.get("/api/does-not-exist")
