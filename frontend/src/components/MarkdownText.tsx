@@ -9,7 +9,7 @@ function renderInline(line: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
   // Matches: **bold**, `code`, [label](https://...), and *italic* (ONLY when non-space inside asterisks so "3 * 10 * 80kg" is untouched!)
   const regex =
-    /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*))/g;
+    /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\*[^*\s](?:[^*\n]*?[^*\s])?\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="tr" class="dark">
+<html lang="tr" class="dark" style="background-color:#09090b;color:#f4f4f5">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -31,12 +31,13 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-  </head>
-  <body class="bg-[#09090b] text-zinc-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
-    <div id="root"></div>
+
     <script>
       (function () {
-        function showBootError(msg) {
+        var pendingMsg = null;
+        var waitingDom = false;
+
+        function renderBootError(msg) {
           var root = document.getElementById('root');
           if ((root && root.childElementCount > 0) || document.getElementById('boot-err-box')) return;
           var box = document.createElement('div');
@@ -58,15 +59,51 @@
           box.appendChild(btn);
           document.body.appendChild(box);
         }
+
+        function showBootError(msg) {
+          if (document.body) {
+            renderBootError(msg);
+          } else {
+            if (pendingMsg === null) {
+              pendingMsg = msg || 'Bilinmeyen hata';
+            }
+            if (!waitingDom) {
+              waitingDom = true;
+              document.addEventListener('DOMContentLoaded', function () {
+                renderBootError(pendingMsg);
+              });
+            }
+          }
+        }
+
         window.onerror = function (msg, _src, _line, _col, err) {
           showBootError((err && err.message) || msg);
         };
+
         window.addEventListener('unhandledrejection', function (e) {
           var r = e && e.reason;
           showBootError((r && r.message) || r);
         });
+
+        window.addEventListener('error', function (e) {
+          var t = e && e.target;
+          if (!t || t === window) return;
+          if (t.tagName === 'SCRIPT' || (t.tagName === 'LINK' && (!t.href || t.href.indexOf('fonts.googleapis.com') === -1))) {
+            showBootError('Kaynak yüklenemedi: ' + (t.src || t.href || t.tagName));
+          }
+        }, true);
+
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount === 0) {
+            showBootError('Uygulama yüklenemedi veya zaman aşımına uğradı');
+          }
+        }, 8000);
       })();
     </script>
+  </head>
+  <body style="background-color:#09090b;color:#f4f4f5;margin:0" class="bg-[#09090b] text-zinc-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
+    <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
