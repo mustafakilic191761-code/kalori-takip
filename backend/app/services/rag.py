@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from collections import Counter
 from typing import Any
 
@@ -261,28 +262,36 @@ _TOPIC_PATTERNS: dict[str, list[str]] = {
 # Shared surnames that must NOT trigger standalone single-token matching across different coaches
 _AMBIGUOUS_SURNAMES = {"aydin", "kaya", "guler", "okan", "baris", "fitness"}
 
+_RAG_CACHE_LOCK = threading.RLock()
+_KNOWLEDGE_INDEX_CACHE: dict[str, Any] | None = None
+_COACHES_CACHE: dict[str, Any] | None = None
+
+
+def invalidate_rag_cache() -> None:
+    """Clear module-level RAM caches for knowledge BM25 index and coach stances."""
+    global _KNOWLEDGE_INDEX_CACHE, _COACHES_CACHE
+    with _RAG_CACHE_LOCK:
+        _KNOWLEDGE_INDEX_CACHE = None
+        _COACHES_CACHE = None
+
 
 def _doc_tokens(text: str) -> list[str]:
     return [t for t in tokenize_tr(text) if len(t) >= 2]
 
 
-def search_knowledge(
-    conn: Any, query: str, limit: int = 4
-) -> list[dict[str, Any]]:
-    """Pure-Python Turkish-stemmed BM25/TF-IDF search (100% identical on SQLite & PostgreSQL, <1ms)."""
-    keywords = extract_keywords(query)
-    if not keywords:
-        return []
+def _get_knowledge_index(conn: Any) -> dict[str, Any] | None:
+    """Load and cache prepared BM25 structures for knowledge_docs (never caches empty tables)."""
+    global _KNOWLEDGE_INDEX_CACHE
+    with _RAG_CACHE_LOCK:
+        if _KNOWLEDGE_INDEX_CACHE is not None:
+            return _KNOWLEDGE_INDEX_CACHE
 
     all_rows = conn.execute("SELECT * FROM knowledge_docs ORDER BY id ASC").fetchall()
     if not all_rows:
-        return []
+        return None
 
-    n_docs = len(all_rows)
     docs_prepared: list[tuple[dict[str, Any], Counter[str], Counter[str], int]] = []
-    doc_freq: Counter[str] = Counter()
     total_len = 0
-
     for r in all_rows:
         d = dict(r)
         body_toks = _doc_tokens(d["search_norm"])
@@ -293,12 +302,94 @@ def search_knowledge(
         total_len += doc_len
         docs_prepared.append((d, body_tf, title_tf, doc_len))
 
+    n_docs = len(docs_prepared)
+    avgdl = max(1.0, total_len / n_docs)
+    index_data = {
+        "docs": docs_prepared,
+        "n_docs": n_docs,
+        "avgdl": avgdl,
+    }
+    with _RAG_CACHE_LOCK:
+        _KNOWLEDGE_INDEX_CACHE = index_data
+    return index_data
+
+
+def _get_coaches_cache(conn: Any) -> dict[str, Any] | None:
+    """Load and cache coaches and coach_stances in RAM (never caches empty tables)."""
+    global _COACHES_CACHE
+    with _RAG_CACHE_LOCK:
+        if _COACHES_CACHE is not None:
+            return _COACHES_CACHE
+
+    coach_rows = conn.execute("SELECT * FROM coaches ORDER BY id ASC").fetchall()
+    if not coach_rows:
+        return None
+
+    stance_rows = conn.execute(
+        "SELECT * FROM coach_stances ORDER BY coach_id ASC, id ASC"
+    ).fetchall()
+
+    coaches = [dict(r) for r in coach_rows]
+    coaches_by_id = {c["id"]: c for c in coaches}
+    stances_by_coach_topic: dict[tuple[int, str], dict[str, Any]] = {}
+    stances_by_topic: dict[str, list[dict[str, Any]]] = {}
+
+    for s_row in stance_rows:
+        s = dict(s_row)
+        cid = s["coach_id"]
+        topic = s["topic"]
+        stances_by_coach_topic[(cid, topic)] = s
+        coach = coaches_by_id.get(cid)
+        if coach is not None:
+            stances_by_topic.setdefault(topic, []).append(
+                {
+                    "coach_id": coach["id"],
+                    "coach_name": coach["name"],
+                    "school": coach["school"],
+                    "topic": topic,
+                    "stance": s["stance"],
+                    "summary": s["summary"],
+                    "detail": s["detail"],
+                }
+            )
+
+    for rows_list in stances_by_topic.values():
+        rows_list.sort(key=lambda item: item["coach_id"])
+
+    cache_data = {
+        "coaches": coaches,
+        "stances_by_coach_topic": stances_by_coach_topic,
+        "stances_by_topic": stances_by_topic,
+    }
+    if coaches and stance_rows:
+        with _RAG_CACHE_LOCK:
+            _COACHES_CACHE = cache_data
+    return cache_data
+
+
+def search_knowledge(
+    conn: Any, query: str, limit: int = 4
+) -> list[dict[str, Any]]:
+    """Pure-Python Turkish-stemmed BM25/TF-IDF search (100% identical on SQLite & PostgreSQL, <1ms)."""
+    keywords = extract_keywords(query)
+    if not keywords:
+        return []
+
+    index_data = _get_knowledge_index(conn)
+    if not index_data:
+        return []
+
+    docs_prepared: list[tuple[dict[str, Any], Counter[str], Counter[str], int]] = index_data["docs"]
+    n_docs: int = index_data["n_docs"]
+    avgdl: float = index_data["avgdl"]
+    doc_freq: Counter[str] = Counter()
+
+    for _, body_tf, _, _ in docs_prepared:
         # Count document frequency per query keyword (prefix-aware for Turkish morphology)
         for kw in keywords:
             if kw in body_tf or any(bt.startswith(kw) for bt in body_tf):
                 doc_freq[kw] += 1
 
-    avgdl = max(1.0, total_len / n_docs)
     k1 = 1.5
     b = 0.75
 
@@ -366,14 +457,21 @@ def find_relevant_coach_refs(
     if not q_norm:
         return []
 
+    cache_data = _get_coaches_cache(conn)
+    if not cache_data:
+        return []
+
+    coaches: list[dict[str, Any]] = cache_data["coaches"]
+    stances_by_coach_topic: dict[tuple[int, str], dict[str, Any]] = cache_data["stances_by_coach_topic"]
+    stances_by_topic: dict[str, list[dict[str, Any]]] = cache_data["stances_by_topic"]
+
     refs: list[dict[str, Any]] = []
     seen: set[tuple[int, str]] = set()
 
     matched_topics = _detect_topics(q_norm)
-    coaches = conn.execute("SELECT * FROM coaches ORDER BY id ASC").fetchall()
 
     # Pass 1: Exact full name or full alias match (prevents "Güray Aydın" pulling "Şahan Aydın"!)
-    named_coaches: list[Any] = []
+    named_coaches: list[dict[str, Any]] = []
     named_ids: set[int] = set()
 
     for c in coaches:
@@ -418,10 +516,7 @@ def find_relevant_coach_refs(
     # Add explicit coach matches first (across primary matched topic)
     for c in named_coaches:
         topic_to_use = matched_topics[0] if matched_topics else "training_in_cut"
-        st = conn.execute(
-            "SELECT * FROM coach_stances WHERE coach_id = ? AND topic = ?",
-            (c["id"], topic_to_use),
-        ).fetchone()
+        st = stances_by_coach_topic.get((c["id"], topic_to_use))
         key = (c["id"], topic_to_use)
         if key in seen:
             continue
@@ -448,24 +543,11 @@ def find_relevant_coach_refs(
     # Pass 3: Pull diverse perspectives evenly across ALL matched topics (at least 1 per topic!)
     if matched_topics:
         pick_indices = (0, 2, 5, 8, 1)  # Evidence-based, Medical, Modern, Powerlifting, Practical
-        topic_rows_map: dict[str, list[Any]] = {}
-        for t in matched_topics:
-            topic_rows_map[t] = conn.execute(
-                """
-                SELECT c.id AS coach_id, c.name AS coach_name, c.school,
-                       cs.topic, cs.stance, cs.summary, cs.detail
-                FROM coach_stances cs
-                JOIN coaches c ON c.id = cs.coach_id
-                WHERE cs.topic = ?
-                ORDER BY c.id ASC
-                """,
-                (t,),
-            ).fetchall()
 
         # Round-robin across matched topics so every matched topic gets representation
         for round_idx in range(len(pick_indices)):
             for t_idx, t in enumerate(matched_topics):
-                rows = topic_rows_map.get(t) or []
+                rows = stances_by_topic.get(t) or []
                 idx = pick_indices[(round_idx + t_idx) % len(pick_indices)]
                 if idx >= len(rows):
                     continue

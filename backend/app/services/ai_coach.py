@@ -47,6 +47,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_OLLAMA_MODEL = "gemma3:4b"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_TEMPERATURE = 0.35
+DEFAULT_CLOUD_TEMPERATURE = 0.60
+CLOUD_MIN_MAX_TOKENS = 1400
 CLOUD_FALLBACK_PROVIDERS = ("gemini", "groq", "openrouter")
 CLOUD_PROVIDER_TIMEOUT_S = 25.0
 
@@ -649,6 +651,46 @@ def build_live_user_context(
         ).fetchall()
     ]
 
+    start_7d = (date.today() - timedelta(days=6)).isoformat()
+    nutr_7d_rows = conn.execute(
+        """
+        SELECT date,
+               COALESCE(SUM(calories), 0) AS total_calories,
+               COALESCE(SUM(protein_g), 0) AS total_protein_g
+        FROM nutrition_entries
+        WHERE user_id = ?
+          AND status = 'eaten'
+          AND date >= ?
+          AND date <= ?
+        GROUP BY date
+        ORDER BY date ASC
+        """,
+        (user_id, start_7d, today),
+    ).fetchall()
+    logged_7d_rows = [
+        r for r in nutr_7d_rows
+        if float(r["total_calories"] or 0) > 0 or float(r["total_protein_g"] or 0) > 0
+    ]
+    days_logged_7d = len(logged_7d_rows)
+    if days_logged_7d > 0:
+        avg_7d_calories: float | None = round(
+            sum(float(r["total_calories"] or 0) for r in logged_7d_rows) / days_logged_7d, 1
+        )
+        avg_7d_protein: float | None = round(
+            sum(float(r["total_protein_g"] or 0) for r in logged_7d_rows) / days_logged_7d, 1
+        )
+    else:
+        avg_7d_calories = None
+        avg_7d_protein = None
+
+    last_7d_nutrition = {
+        "days_logged": days_logged_7d,
+        "avg_calories": avg_7d_calories,
+        "avg_protein_g": avg_7d_protein,
+        "start_date": start_7d,
+        "end_date": today,
+    }
+
     lines: list[str] = []
     lines.append(
         f"KULLANICI PROFİLİ: {profile['name']} | {profile['age']} yaş, {profile['gender']}, "
@@ -722,6 +764,14 @@ def build_live_user_context(
         if y_eaten:
             lines.append("  Dün yenilenler: " + ", ".join(y_eaten[:8]))
 
+    if days_logged_7d > 0 and avg_7d_calories is not None and avg_7d_protein is not None:
+        cal_diff_7d = round(avg_7d_calories - profile["target_calories"])
+        lines.append(
+            f"SON 7 GÜN BESLENME ORTALAMASI ({days_logged_7d}/7 gün kayıtlı): "
+            f"Ortalama Kalori={avg_7d_calories:.0f} kcal/gün (hedefe göre {cal_diff_7d:+d} kcal), "
+            f"Ortalama Protein={avg_7d_protein:.1f}g/gün (hedef: {profile['target_protein_g']}g)."
+        )
+
     if weight["rolling_7d_avg"] is not None:
         lines.append(
             f"TARTI TRENDİ: Son={weight['latest_weight']} kg, 7g Ort={weight['rolling_7d_avg']} kg, "
@@ -759,6 +809,7 @@ def build_live_user_context(
         "profile": profile,
         "today": day_today,
         "yesterday": day_yesterday,
+        "last_7d_nutrition": last_7d_nutrition,
         "weight": weight,
         "recent_workouts": recent_workouts,
         "focused_workout": focused_workout,
@@ -972,6 +1023,7 @@ def _call_cloud_fallback_router(
     settings_api_key = (settings.get("api_key") or "").strip()
     settings_api_model = (settings.get("api_model") or "").strip()
     cloud_timeout = min(float(timeout), CLOUD_PROVIDER_TIMEOUT_S)
+    effective_num_predict = max(int(num_predict), CLOUD_MIN_MAX_TOKENS)
 
     groq_key = settings_api_key if (provider == "groq" and settings_api_key) else get_env_groq_key()
     groq_model = settings_api_model if (provider == "groq" and settings_api_model) else get_env_groq_model()
@@ -1009,7 +1061,7 @@ def _call_cloud_fallback_router(
                 model=model_name,
                 messages=messages,
                 temp=temp,
-                num_predict=num_predict,
+                num_predict=effective_num_predict,
                 timeout=cloud_timeout,
             )
         elif prov_name == "gemini":
@@ -1018,7 +1070,7 @@ def _call_cloud_fallback_router(
                 model=model_name,
                 messages=messages,
                 temp=temp,
-                num_predict=num_predict,
+                num_predict=effective_num_predict,
                 timeout=cloud_timeout,
             )
         else:
@@ -1029,7 +1081,7 @@ def _call_cloud_fallback_router(
                 model=model_name,
                 messages=messages,
                 temp=temp,
-                num_predict=num_predict,
+                num_predict=effective_num_predict,
                 timeout=cloud_timeout,
             )
 
@@ -1060,6 +1112,25 @@ def _call_cloud_fallback_router(
     return None, "offline-rag", " | ".join(errors)
 
 
+def _resolve_temperature(
+    provider: str,
+    settings: dict[str, Any],
+    temperature_override: float | None = None,
+) -> float:
+    """Resolve effective temperature: cloud providers default to 0.60 unless admin sets a custom value."""
+    if temperature_override is not None:
+        return float(temperature_override)
+    raw_temp = settings.get("temperature")
+    if provider in CLOUD_FALLBACK_PROVIDERS:
+        if raw_temp is None:
+            return DEFAULT_CLOUD_TEMPERATURE
+        f_temp = float(raw_temp)
+        if abs(f_temp - DEFAULT_TEMPERATURE) < 1e-6:
+            return DEFAULT_CLOUD_TEMPERATURE
+        return f_temp
+    return float(raw_temp) if raw_temp is not None else DEFAULT_TEMPERATURE
+
+
 def _call_llm(
     settings: dict[str, Any],
     messages: list[dict[str, str]],
@@ -1069,12 +1140,12 @@ def _call_llm(
 ) -> tuple[str | None, str, str | None]:
     """Call configured provider (ollama / openai_compat / cloud fallback router)."""
     provider = (settings.get("provider") or "ollama").strip().lower()
-    temp = (
-        float(temperature_override)
-        if temperature_override is not None
-        else float(settings.get("temperature", DEFAULT_TEMPERATURE))
-    )
-    num_predict = int(max_tokens) if max_tokens is not None else 800
+    temp = _resolve_temperature(provider, settings, temperature_override=temperature_override)
+    if provider in CLOUD_FALLBACK_PROVIDERS:
+        base_predict = int(max_tokens) if max_tokens is not None else CLOUD_MIN_MAX_TOKENS
+        num_predict = max(base_predict, CLOUD_MIN_MAX_TOKENS)
+    else:
+        num_predict = int(max_tokens) if max_tokens is not None else 800
 
     if provider == "ollama":
         base = (settings.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/")
@@ -1269,6 +1340,58 @@ def _build_offline_coach_reply(
     return "\n\n".join(sections)
 
 
+def get_positive_few_shot_examples(
+    conn: Any, user_id: int, limit: int = 3
+) -> list[dict[str, str]]:
+    """Fetch up to `limit` positive (rating=1) Q&A pairs for user_id as dynamic few-shot examples."""
+    if limit <= 0:
+        return []
+    fetch_limit = max(limit * 3, 9)
+    rows = conn.execute(
+        """
+        SELECT cm.id AS assistant_msg_id,
+               cm.session_id,
+               cm.content AS assistant_content,
+               lf.ideal_response,
+               lf.created_at AS feedback_created_at
+        FROM lora_feedback lf
+        JOIN chat_messages cm ON cm.id = lf.message_id
+        JOIN chat_sessions cs ON cs.id = cm.session_id
+        WHERE cs.user_id = ?
+          AND cm.role = 'assistant'
+          AND lf.rating = 1
+        ORDER BY
+            CASE WHEN TRIM(COALESCE(lf.ideal_response, '')) != '' THEN 0 ELSE 1 END ASC,
+            lf.created_at DESC,
+            lf.id DESC
+        LIMIT ?
+        """,
+        (user_id, fetch_limit),
+    ).fetchall()
+
+    examples: list[dict[str, str]] = []
+    for r in rows:
+        prev = conn.execute(
+            """
+            SELECT role, content FROM chat_messages
+            WHERE session_id = ? AND id < ?
+            ORDER BY id DESC LIMIT 1
+            """,
+            (r["session_id"], r["assistant_msg_id"]),
+        ).fetchone()
+        if prev is None or prev["role"] != "user":
+            continue
+        user_q = (prev["content"] or "").strip()
+        ideal = (r["ideal_response"] or "").strip()
+        answer = ideal if ideal else (r["assistant_content"] or "").strip()
+        if not user_q or not answer:
+            continue
+        examples.append({"user": user_q[:500], "assistant": answer[:900]})
+        if len(examples) >= limit:
+            break
+    return examples
+
+
 def _compose_system_prompt(
     live_ctx: dict[str, Any],
     settings: dict[str, Any],
@@ -1276,6 +1399,7 @@ def _compose_system_prompt(
     coach_refs: list[dict[str, Any]],
     web_sources: list[dict[str, Any]],
     context_mode: str,
+    few_shot_examples: list[dict[str, str]] | None = None,
 ) -> str:
     tone = settings.get("tone") or "samimi"
     tone_instr = TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS["samimi"])
@@ -1285,7 +1409,11 @@ def _compose_system_prompt(
     parts = [
         f"Sen {user_name} için kişisel yapay zeka beslenme, kilo yönetimi, antrenman ve insan fizyolojisi koçusun.",
         STRICT_LANGUAGE_RULE,
-        "Gereksiz uzatmadan, net, somut ve okunması kolay (yaklaşık 150-220 kelime, tüm cümleleri eksiksiz tam bitirerek) cevap ver.",
+        (
+            "Soru basit veya tek bir rakamla çözülebiliyorsa kısa ve öz; fizyoloji, beslenme stratejisi "
+            "veya antrenman planlaması gibi kapsamlı konularda ise detaylı, yapılandırılmış ve somut "
+            "açıklamalarla cevap ver. Tüm cümleleri her zaman eksiksiz ve tam bitir."
+        ),
         tone_instr,
     ]
     if persona_extra:
@@ -1297,14 +1425,14 @@ def _compose_system_prompt(
 
     if rag_docs:
         rag_text = "\n\n".join(
-            f"[{d['title']} | Kaynak: {d['source_ref']}]\nÖzet: {d['summary']}\nDetay: {d['content'][:500]}"
+            f"[{d['title']} | Kaynak: {d['source_ref']}]\nÖzet: {d['summary']}\nDetay: {d['content'][:1500]}"
             for d in rag_docs[:3]
         )
         parts.append("=== BİLİMSEL FİZYOLOJİ BİLGİ BANKASI (RAG) ===\n" + rag_text)
 
     if coach_refs:
         coach_text = "\n".join(
-            f"- {c['coach_name']} ({c['school']} | {c['stance']}): {c['summary']} {c['detail'][:220]}"
+            f"- {c['coach_name']} ({c['school']} | {c['stance']}): {c['summary']} {c['detail'][:600]}"
             for c in coach_refs[:3]
         )
         parts.append("=== İLGİLİ TÜRK SPORCU & KOÇ GÖRÜŞLERİ ===\n" + coach_text)
@@ -1315,6 +1443,13 @@ def _compose_system_prompt(
             for w in web_sources[:3]
         )
         parts.append("=== CANLI WEB / PUBMED MAKALE SONUÇLARI ===\n" + web_text)
+
+    if few_shot_examples:
+        ex_blocks = [
+            f"Örnek {idx}:\nKullanıcı: {ex['user']}\nİdeal Koç Yanıtı: {ex['assistant']}"
+            for idx, ex in enumerate(few_shot_examples[:3], start=1)
+        ]
+        parts.append("=== Örnek İdeal Yanıt Tarzı ===\n" + "\n\n".join(ex_blocks))
 
     return "\n\n".join(parts)
 
@@ -1436,17 +1571,18 @@ def send_chat_message(user: dict[str, Any], payload: dict[str, Any]) -> dict[str
         rag_docs = search_knowledge(conn, message_text, limit=3)
         coach_refs = find_relevant_coach_refs(conn, message_text, limit=3)
         live_ctx = build_live_user_context(conn, user_id, workout_id=workout_id)
+        few_shot_examples = get_positive_few_shot_examples(conn, user_id, limit=3)
 
         history_rows = conn.execute(
             """
             SELECT role, content FROM chat_messages
             WHERE session_id = ? AND id < ?
-            ORDER BY id DESC LIMIT 6
+            ORDER BY id DESC LIMIT 10
             """,
             (session_id, user_msg_dict["id"]),
         ).fetchall()
         history_items = [
-            {"role": hr["role"], "content": (hr["content"] or "")[:600]}
+            {"role": hr["role"], "content": (hr["content"] or "")[:1200]}
             for hr in reversed(history_rows)
         ]
 
@@ -1464,14 +1600,20 @@ def send_chat_message(user: dict[str, Any], payload: dict[str, Any]) -> dict[str
             coach_refs=coach_refs,
             web_sources=web_sources,
             context_mode=context_mode,
+            few_shot_examples=few_shot_examples,
         )
 
         llm_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
         llm_messages.extend(history_items)
         llm_messages.append({"role": "user", "content": message_text})
 
+        chat_max_tokens = (
+            1600
+            if (settings.get("provider") or "").strip().lower() in CLOUD_FALLBACK_PROVIDERS
+            else 800
+        )
         reply_text, model_used, fallback_reason = _call_llm_safe(
-            settings, llm_messages, timeout=90.0, max_tokens=800
+            settings, llm_messages, timeout=90.0, max_tokens=chat_max_tokens
         )
     except Exception:
         with get_conn() as conn:
@@ -1676,7 +1818,7 @@ def analyze_workout_with_ai(user: dict[str, Any], workout_id: int) -> dict[str, 
         f"{TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS['samimi'])}\n"
         "GÖREV: Verilen antrenman setlerini, 1–2 haftalık karşılaştırmaları, antrenman öncesi beslenme yakıtını, "
         "uykuyu ve kalori açığını fizyolojik açıdan (glikojen, CNS, uyku, kaldıraç, elektrolit) net bir şekilde yorumla "
-        "ve bir sonraki seans için 2–3 somut aksiyon yaz. 160–240 kelime aralığında, tüm cümleleri tam bitirerek yaz."
+        "ve bir sonraki seans için 2–3 somut aksiyon yaz. Gerektiğinde fizyolojik mekanizmaları detaylı açıkla ve tüm cümleleri eksiksiz tam bitir."
     )
 
     prompt = (
@@ -1689,6 +1831,11 @@ def analyze_workout_with_ai(user: dict[str, Any], workout_id: int) -> dict[str, 
     )
 
     try:
+        workout_max_tokens = (
+            1600
+            if (settings.get("provider") or "").strip().lower() in CLOUD_FALLBACK_PROVIDERS
+            else 800
+        )
         llm_reply, model_used, fallback_reason = _call_llm_safe(
             settings,
             [
@@ -1696,7 +1843,7 @@ def analyze_workout_with_ai(user: dict[str, Any], workout_id: int) -> dict[str, 
                 {"role": "user", "content": prompt},
             ],
             timeout=90.0,
-            max_tokens=800,
+            max_tokens=workout_max_tokens,
         )
     except Exception:
         with get_conn() as conn:
