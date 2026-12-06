@@ -9,8 +9,12 @@ services:
     envVars:
       - key: AI_PROVIDER
         value: gemini
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
       - key: GEMINI_MODEL
-        value: gemini-3.5-flash-lite
+        value: gemini-2.5-flash
+      - key: OPENROUTER_MODEL
+        value: meta-llama/llama-3.3-70b-instruct:free
       - key: INVITE_CODE
         sync: false
       - key: DAILY_AI_LIMIT
@@ -18,6 +22,10 @@ services:
       - key: APP_SECRET
         generateValue: true
       - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
         sync: false
       - key: DATABASE_URL
         sync: false

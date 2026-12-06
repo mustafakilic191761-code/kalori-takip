@@ -184,7 +184,7 @@ def test_ollama_payload_includes_num_predict_and_keep_alive(monkeypatch) -> None
     assert text == "Kısa ve net koç cevabı."
     assert model == "ollama/gemma3:4b"
     assert err is None
-    assert captured[-1]["keep_alive"] == "15m"
+    assert captured[-1]["keep_alive"] == "2m"
     assert captured[-1]["options"]["num_ctx"] == 8192
     assert captured[-1]["options"]["num_predict"] == 800
 

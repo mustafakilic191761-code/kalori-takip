@@ -100,8 +100,21 @@ def get_lora_export_path(user_id: int | None = None) -> Path:
     return db_path.parent / f"lora_dataset{suffix}.jsonl"
 
 
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
+
+
 def get_env_gemini_key() -> str:
     return (os.environ.get("GEMINI_API_KEY") or "").strip()
+
+
+def get_env_groq_key() -> str:
+    return (os.environ.get("GROQ_API_KEY") or "").strip()
+
+
+def get_env_openrouter_key() -> str:
+    return (os.environ.get("OPENROUTER_API_KEY") or "").strip()
 
 
 def get_env_ai_provider() -> str:
@@ -109,7 +122,15 @@ def get_env_ai_provider() -> str:
 
 
 def get_env_gemini_model() -> str:
-    return (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+    return (os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+
+
+def get_env_groq_model() -> str:
+    return (os.environ.get("GROQ_MODEL") or DEFAULT_GROQ_MODEL).strip()
+
+
+def get_env_openrouter_model() -> str:
+    return (os.environ.get("OPENROUTER_MODEL") or DEFAULT_OPENROUTER_MODEL).strip()
 
 
 def get_env_invite_code() -> str:
@@ -133,7 +154,9 @@ def is_cloud_mode() -> bool:
     return bool(
         is_postgres()
         or get_env_gemini_key()
-        or get_env_ai_provider() in ("gemini", "openai_compat")
+        or get_env_groq_key()
+        or get_env_openrouter_key()
+        or get_env_ai_provider() in ("gemini", "groq", "openrouter", "openai_compat")
         or os.environ.get("RENDER")
         or os.environ.get("RAILWAY_ENVIRONMENT")
         or os.environ.get("FLY_APP_NAME")

@@ -11,6 +11,10 @@ from fastapi.testclient import TestClient
 _ENV_VARS_TO_ISOLATE = (
     "DATABASE_URL",
     "GEMINI_API_KEY",
+    "GROQ_API_KEY",
+    "GROQ_MODEL",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_MODEL",
     "AI_PROVIDER",
     "GEMINI_MODEL",
     "INVITE_CODE",

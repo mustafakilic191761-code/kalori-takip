@@ -13,9 +13,16 @@ import httpx
 from fastapi import HTTPException
 
 from app.config import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_GROQ_MODEL,
+    DEFAULT_OPENROUTER_MODEL,
     get_env_ai_provider,
     get_env_gemini_key,
     get_env_gemini_model,
+    get_env_groq_key,
+    get_env_groq_model,
+    get_env_openrouter_key,
+    get_env_openrouter_model,
     get_lora_export_path,
 )
 from app.db import get_conn
@@ -38,9 +45,10 @@ from app.utils import normalize_tr, now_iso, today_iso
 logger = logging.getLogger(__name__)
 
 DEFAULT_OLLAMA_MODEL = "gemma3:4b"
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_TEMPERATURE = 0.35
+CLOUD_FALLBACK_PROVIDERS = ("gemini", "groq", "openrouter")
+CLOUD_PROVIDER_TIMEOUT_S = 25.0
 
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
 
@@ -108,17 +116,23 @@ def get_ai_settings_raw(conn: Any) -> dict[str, Any]:
 
 
 def get_effective_server_ai_settings(conn: Any) -> dict[str, Any]:
-    """Merge DB ai_settings with server env (GEMINI_API_KEY, AI_PROVIDER, GEMINI_MODEL).
+    """Merge DB ai_settings with server env (GROQ/GEMINI/OPENROUTER keys, AI_PROVIDER, model overrides).
 
     Admin's explicit DB provider choice always wins over env defaults.
     """
     raw = get_ai_settings_raw(conn)
-    env_key = get_env_gemini_key()
+    env_gem_key = get_env_gemini_key()
+    env_groq_key = get_env_groq_key()
+    env_or_key = get_env_openrouter_key()
     env_provider = get_env_ai_provider()
     env_gem_model = get_env_gemini_model()
+    env_groq_model = get_env_groq_model()
+    env_or_model = get_env_openrouter_model()
 
     eff = dict(raw)
-    eff["env_gemini_configured"] = bool(env_key)
+    eff["env_gemini_configured"] = bool(env_gem_key)
+    eff["env_groq_configured"] = bool(env_groq_key)
+    eff["env_openrouter_configured"] = bool(env_or_key)
 
     db_key = (raw.get("api_key") or "").strip()
     db_provider = (raw.get("provider") or "ollama").strip().lower()
@@ -129,27 +143,57 @@ def get_effective_server_ai_settings(conn: Any) -> dict[str, Any]:
     has_explicit_db_choice = admin_explicit or bool(db_key) or (db_provider != "ollama")
 
     if not has_explicit_db_choice:
-        # Fresh/unconfigured DB: allow env GEMINI_API_KEY / AI_PROVIDER to auto-configure
-        if env_key and (env_provider in ("", "gemini")):
-            eff["provider"] = "gemini"
-            eff["api_key"] = env_key
-            if not (eff.get("api_model") or "").strip():
-                eff["api_model"] = env_gem_model
-        elif env_provider in ("ollama", "gemini", "openai_compat"):
+        # Fresh/unconfigured DB: allow env keys / AI_PROVIDER to auto-configure
+        if env_provider in ("ollama", "gemini", "groq", "openrouter", "openai_compat"):
             eff["provider"] = env_provider
             if env_provider == "gemini":
-                if env_key:
-                    eff["api_key"] = env_key
+                if env_gem_key:
+                    eff["api_key"] = env_gem_key
                 if not (eff.get("api_model") or "").strip():
                     eff["api_model"] = env_gem_model
-    else:
-        # Admin explicitly configured DB provider: respect db_provider; only supply env_key if db_provider == 'gemini' and no db_key
-        eff["provider"] = db_provider
-        if db_provider == "gemini":
-            if not db_key and env_key:
-                eff["api_key"] = env_key
+            elif env_provider == "groq":
+                if env_groq_key:
+                    eff["api_key"] = env_groq_key
+                if not (eff.get("api_model") or "").strip():
+                    eff["api_model"] = env_groq_model
+            elif env_provider == "openrouter":
+                if env_or_key:
+                    eff["api_key"] = env_or_key
+                if not (eff.get("api_model") or "").strip():
+                    eff["api_model"] = env_or_model
+        elif env_groq_key:
+            eff["provider"] = "groq"
+            eff["api_key"] = env_groq_key
+            if not (eff.get("api_model") or "").strip():
+                eff["api_model"] = env_groq_model
+        elif env_gem_key:
+            eff["provider"] = "gemini"
+            eff["api_key"] = env_gem_key
             if not (eff.get("api_model") or "").strip():
                 eff["api_model"] = env_gem_model
+        elif env_or_key:
+            eff["provider"] = "openrouter"
+            eff["api_key"] = env_or_key
+            if not (eff.get("api_model") or "").strip():
+                eff["api_model"] = env_or_model
+    else:
+        # Admin explicitly configured DB provider: respect db_provider; supply matching env key if db_key empty
+        eff["provider"] = db_provider
+        if db_provider == "gemini":
+            if not db_key and env_gem_key:
+                eff["api_key"] = env_gem_key
+            if not (eff.get("api_model") or "").strip():
+                eff["api_model"] = env_gem_model
+        elif db_provider == "groq":
+            if not db_key and env_groq_key:
+                eff["api_key"] = env_groq_key
+            if not (eff.get("api_model") or "").strip():
+                eff["api_model"] = env_groq_model
+        elif db_provider == "openrouter":
+            if not db_key and env_or_key:
+                eff["api_key"] = env_or_key
+            if not (eff.get("api_model") or "").strip():
+                eff["api_model"] = env_or_model
 
     return eff
 
@@ -228,9 +272,19 @@ def resolve_ai_readiness(eff: dict[str, Any], check_ollama: bool = True) -> dict
         if check_ollama:
             ollama_connected, available_models = check_ollama_status(eff["ollama_url"], timeout=1.2)
         ai_ready = ollama_connected and _ollama_model_matches(available_models, active_model)
-    elif provider == "gemini":
-        active_model = eff["api_model"] or get_env_gemini_model() or DEFAULT_GEMINI_MODEL
-        ai_ready = bool((eff.get("api_key") or "").strip())
+    elif provider in CLOUD_FALLBACK_PROVIDERS:
+        if provider == "groq":
+            active_model = eff.get("api_model") or get_env_groq_model() or DEFAULT_GROQ_MODEL
+        elif provider == "openrouter":
+            active_model = eff.get("api_model") or get_env_openrouter_model() or DEFAULT_OPENROUTER_MODEL
+        else:
+            active_model = eff.get("api_model") or get_env_gemini_model() or DEFAULT_GEMINI_MODEL
+        ai_ready = bool(
+            (eff.get("api_key") or "").strip()
+            or get_env_groq_key()
+            or get_env_gemini_key()
+            or get_env_openrouter_key()
+        )
     elif provider == "openai_compat":
         active_model = eff["api_model"] or DEFAULT_OPENAI_MODEL
         ai_ready = bool((eff.get("api_key") or "").strip())
@@ -265,7 +319,15 @@ def get_ai_settings_for_user(conn: Any, user: dict[str, Any]) -> dict[str, Any]:
             "has_api_key": bool(raw_key),
             "has_db_api_key": bool(eff.get("has_db_api_key", False)),
             "api_key_masked": _mask_api_key(raw_key),
-            "api_model": eff["api_model"] or (DEFAULT_GEMINI_MODEL if eff["provider"] == "gemini" else ""),
+            "api_model": eff["api_model"] or (
+                DEFAULT_GEMINI_MODEL
+                if eff["provider"] == "gemini"
+                else DEFAULT_GROQ_MODEL
+                if eff["provider"] == "groq"
+                else DEFAULT_OPENROUTER_MODEL
+                if eff["provider"] == "openrouter"
+                else ""
+            ),
             "temperature": float(eff["temperature"]),
             "env_gemini_configured": bool(eff["env_gemini_configured"]),
             "active_model": status["active_model"],
@@ -814,6 +876,190 @@ def extract_and_save_memories(conn: Any, user_id: int, user_message: str) -> lis
     return saved
 
 
+def _call_openai_style_cloud_provider(
+    provider_name: str,
+    endpoint_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    temp: float,
+    num_predict: int,
+    timeout: float,
+) -> tuple[str | None, str | None]:
+    """Call an OpenAI-compatible cloud endpoint (Groq / OpenRouter). Returns (text, error_reason)."""
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.post(
+                endpoint_url,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "messages": messages,
+                    "temperature": temp,
+                    "max_tokens": num_predict,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            choices = data.get("choices") or [{}]
+            text = (choices[0].get("message", {}).get("content") or "").strip()
+            if text:
+                return text, None
+            return None, f"{provider_name} boş yanıt döndü ({model})."
+    except httpx.TimeoutException:
+        return None, f"{provider_name} zaman aşımı ({timeout:.0f}s)."
+    except httpx.HTTPStatusError as exc:
+        return None, f"{provider_name} HTTP {exc.response.status_code}."
+    except Exception as exc:
+        return None, f"{provider_name} bağlantı hatası ({type(exc).__name__})."
+
+
+def _call_gemini_cloud_provider(
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    temp: float,
+    num_predict: int,
+    timeout: float,
+) -> tuple[str | None, str | None]:
+    """Call Google Gemini generateContent endpoint. Returns (text, error_reason)."""
+    system_parts = [m["content"] for m in messages if m["role"] == "system"]
+    contents = []
+    for m in messages:
+        if m["role"] == "system":
+            continue
+        role = "model" if m["role"] == "assistant" else "user"
+        contents.append({"role": role, "parts": [{"text": m["content"]}]})
+    body: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": {"temperature": temp, "maxOutputTokens": num_predict},
+    }
+    if system_parts:
+        body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=body,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            cands = data.get("candidates") or []
+            if cands:
+                parts = cands[0].get("content", {}).get("parts") or []
+                text = "".join(p.get("text", "") for p in parts).strip()
+                if text:
+                    return text, None
+            return None, f"Gemini boş yanıt döndü ({model})."
+    except httpx.TimeoutException:
+        return None, f"Gemini zaman aşımı ({timeout:.0f}s)."
+    except httpx.HTTPStatusError as exc:
+        return None, f"Gemini HTTP {exc.response.status_code}."
+    except Exception as exc:
+        return None, f"Gemini bağlantı hatası ({type(exc).__name__})."
+
+
+def _call_cloud_fallback_router(
+    settings: dict[str, Any],
+    messages: list[dict[str, str]],
+    temp: float,
+    num_predict: int,
+    timeout: float,
+) -> tuple[str | None, str, str | None]:
+    """Try configured cloud AI providers sequentially: Groq -> Gemini -> OpenRouter."""
+    provider = (settings.get("provider") or "gemini").strip().lower()
+    settings_api_key = (settings.get("api_key") or "").strip()
+    settings_api_model = (settings.get("api_model") or "").strip()
+    cloud_timeout = min(float(timeout), CLOUD_PROVIDER_TIMEOUT_S)
+
+    groq_key = settings_api_key if (provider == "groq" and settings_api_key) else get_env_groq_key()
+    groq_model = settings_api_model if (provider == "groq" and settings_api_model) else get_env_groq_model()
+
+    gemini_key = settings_api_key if (provider == "gemini" and settings_api_key) else get_env_gemini_key()
+    gemini_model = settings_api_model if (provider == "gemini" and settings_api_model) else get_env_gemini_model()
+
+    openrouter_key = (
+        settings_api_key if (provider == "openrouter" and settings_api_key) else get_env_openrouter_key()
+    )
+    openrouter_model = (
+        settings_api_model if (provider == "openrouter" and settings_api_model) else get_env_openrouter_model()
+    )
+
+    candidates: list[tuple[str, str, str]] = []
+    if groq_key:
+        candidates.append(("groq", groq_key, groq_model or DEFAULT_GROQ_MODEL))
+    if gemini_key:
+        candidates.append(("gemini", gemini_key, gemini_model or DEFAULT_GEMINI_MODEL))
+    if openrouter_key:
+        candidates.append(("openrouter", openrouter_key, openrouter_model or DEFAULT_OPENROUTER_MODEL))
+
+    if not candidates:
+        reason = "Bulut AI API anahtarı tanımlı değil (GROQ/GEMINI/OPENROUTER)."
+        logger.warning(reason)
+        return None, "offline-rag", reason
+
+    errors: list[str] = []
+    for idx, (prov_name, api_key, model_name) in enumerate(candidates):
+        if prov_name == "groq":
+            text, err = _call_openai_style_cloud_provider(
+                provider_name="Groq",
+                endpoint_url="https://api.groq.com/openai/v1/chat/completions",
+                api_key=api_key,
+                model=model_name,
+                messages=messages,
+                temp=temp,
+                num_predict=num_predict,
+                timeout=cloud_timeout,
+            )
+        elif prov_name == "gemini":
+            text, err = _call_gemini_cloud_provider(
+                api_key=api_key,
+                model=model_name,
+                messages=messages,
+                temp=temp,
+                num_predict=num_predict,
+                timeout=cloud_timeout,
+            )
+        else:
+            text, err = _call_openai_style_cloud_provider(
+                provider_name="OpenRouter",
+                endpoint_url="https://openrouter.ai/api/v1/chat/completions",
+                api_key=api_key,
+                model=model_name,
+                messages=messages,
+                temp=temp,
+                num_predict=num_predict,
+                timeout=cloud_timeout,
+            )
+
+        if text:
+            logger.info("Bulut AI yanıtı alındı: provider=%s model=%s", prov_name, model_name)
+            return text, f"{prov_name}/{model_name}", None
+
+        err_msg = err or f"{prov_name} yanıt üretemedi."
+        errors.append(err_msg)
+        has_next = idx + 1 < len(candidates)
+        if has_next:
+            next_prov = candidates[idx + 1][0]
+            logger.warning(
+                "Bulut AI sağlayıcı başarısız (%s -> %s): %s — sıradaki sağlayıcıya geçiliyor (%s).",
+                prov_name,
+                model_name,
+                err_msg,
+                next_prov,
+            )
+        else:
+            logger.warning(
+                "Bulut AI sağlayıcı başarısız (%s -> %s): %s — başka bulut sağlayıcı kalmadı.",
+                prov_name,
+                model_name,
+                err_msg,
+            )
+
+    return None, "offline-rag", " | ".join(errors)
+
+
 def _call_llm(
     settings: dict[str, Any],
     messages: list[dict[str, str]],
@@ -821,8 +1067,8 @@ def _call_llm(
     max_tokens: int | None = None,
     temperature_override: float | None = None,
 ) -> tuple[str | None, str, str | None]:
-    """Call configured provider (ollama / openai_compat / gemini)."""
-    provider = settings.get("provider") or "ollama"
+    """Call configured provider (ollama / openai_compat / cloud fallback router)."""
+    provider = (settings.get("provider") or "ollama").strip().lower()
     temp = (
         float(temperature_override)
         if temperature_override is not None
@@ -841,7 +1087,7 @@ def _call_llm(
                         "model": model,
                         "messages": messages,
                         "stream": False,
-                        "keep_alive": "15m",
+                        "keep_alive": "2m",
                         "options": {
                             "temperature": temp,
                             "num_ctx": 8192,
@@ -906,56 +1152,14 @@ def _call_llm(
             logger.warning("%s: %s", reason, exc)
             return None, "offline-rag", reason
 
-    elif provider == "gemini":
-        key = (settings.get("api_key") or "").strip()
-        model = settings.get("api_model") or DEFAULT_GEMINI_MODEL
-        if not key:
-            reason = "Gemini API anahtarı tanımlı değil."
-            logger.warning(reason)
-            return None, "offline-rag", reason
-        system_parts = [m["content"] for m in messages if m["role"] == "system"]
-        contents = []
-        for m in messages:
-            if m["role"] == "system":
-                continue
-            role = "model" if m["role"] == "assistant" else "user"
-            contents.append({"role": role, "parts": [{"text": m["content"]}]})
-        body: dict[str, Any] = {
-            "contents": contents,
-            "generationConfig": {"temperature": temp, "maxOutputTokens": num_predict},
-        }
-        if system_parts:
-            body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
-        try:
-            with httpx.Client(timeout=timeout) as client:
-                resp = client.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                    json=body,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                cands = data.get("candidates") or []
-                if cands:
-                    parts = cands[0].get("content", {}).get("parts") or []
-                    text = "".join(p.get("text", "") for p in parts).strip()
-                    if text:
-                        return text, f"gemini/{model}", None
-                reason = f"Gemini boş yanıt döndü ({model})."
-                logger.warning(reason)
-                return None, "offline-rag", reason
-        except httpx.TimeoutException:
-            reason = f"Gemini zaman aşımı ({timeout:.0f}s)."
-            logger.warning(reason)
-            return None, "offline-rag", reason
-        except httpx.HTTPStatusError as exc:
-            reason = f"Gemini HTTP {exc.response.status_code}."
-            logger.warning(reason)
-            return None, "offline-rag", reason
-        except Exception as exc:
-            reason = f"Gemini bağlantı hatası ({type(exc).__name__})."
-            logger.warning("%s: %s", reason, exc)
-            return None, "offline-rag", reason
+    elif provider in CLOUD_FALLBACK_PROVIDERS:
+        return _call_cloud_fallback_router(
+            settings=settings,
+            messages=messages,
+            temp=temp,
+            num_predict=num_predict,
+            timeout=timeout,
+        )
 
     return None, "offline-rag", f"Desteklenmeyen sağlayıcı: {provider}"
 
