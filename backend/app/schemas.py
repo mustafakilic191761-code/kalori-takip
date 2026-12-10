@@ -489,3 +489,52 @@ class BackupImportPayload(BaseModel):
     version: int = 1
     exported_at: str | None = None
     data: dict[str, Any]
+
+
+# ---------- 3.12 Supplements & Vitamins (Paket 3) ----------
+TimingRule = Literal[
+    "yagli_ogunle",
+    "herhangi_ogun",
+    "ac_karnina",
+    "antrenman_oncesi",
+    "antrenman_sonrasi",
+    "gece_yatmadan",
+]
+
+
+class UserSupplementCreate(BaseModel):
+    catalog_id: int | None = None
+    name: str | None = Field(default=None, max_length=200)
+    brand: str | None = Field(default="", max_length=80)
+    category: str | None = Field(default="genel", max_length=60)
+    dose: str | None = Field(default="", max_length=80)
+    timing_rule: TimingRule | None = None
+    reminder_time: str | None = Field(default=None, max_length=10)
+    notes: str | None = Field(default="", max_length=400)
+
+
+class UserSupplementUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    brand: str | None = Field(default=None, max_length=80)
+    category: str | None = Field(default=None, max_length=60)
+    dose: str | None = Field(default=None, max_length=80)
+    timing_rule: TimingRule | None = None
+    reminder_time: str | None = Field(default=None, max_length=10)
+    notes: str | None = Field(default=None, max_length=400)
+    is_active: bool | None = None
+
+
+class SupplementLogCreate(BaseModel):
+    user_supplement_id: int
+    date: IsoDate | None = None
+    meal_context: str = Field(default="", max_length=120)
+
+
+class MealSupplementTriggerRequest(BaseModel):
+    date: IsoDate | None = None
+    meal_time: str = Field(default="13:00", max_length=16)
+    meal_type: str = Field(default="ogle", max_length=40)
+    meal_fat_g: float = Field(default=0.0, ge=0, le=500)
+    meal_carbs_g: float = Field(default=0.0, ge=0, le=1000)
+    has_caffeine_or_dairy: bool = False
+    meal_note: str = Field(default="", max_length=240)

@@ -24,6 +24,8 @@ import type {
   Food,
   FoodCreateInput,
   HealthResponse,
+  MealSupplementTriggerRequest,
+  MealSupplementTriggerResponse,
   MealTemplate,
   MealTemplateItem,
   MealType,
@@ -33,6 +35,12 @@ import type {
   NutritionEntryPatch,
   Profile,
   ProfileUpdateInput,
+  SupplementAiReviewResponse,
+  SupplementCatalogItem,
+  SupplementCatalogResponse,
+  UserSupplement,
+  UserSupplementCreateInput,
+  UserSupplementsResponse,
   WeightLog,
   WeightSummaryResponse,
   WhatIfApplyRequest,
@@ -456,6 +464,72 @@ export const api = {
     request<{ ok?: boolean; message?: string }>('/api/backup/import', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  // Supplements & Meal-Triggered Reminders
+  getSupplementCatalog: async (params?: {
+    q?: string;
+    category?: string;
+    brand?: string;
+    limit?: number;
+  }): Promise<SupplementCatalogResponse> => {
+    const data = await request<unknown>(
+      `/api/supplements/catalog${qs({
+        q: params?.q,
+        category: params?.category,
+        brand: params?.brand,
+        limit: params?.limit ?? 60,
+      })}`
+    );
+    if (Array.isArray(data)) {
+      return { items: data as SupplementCatalogItem[], total: data.length };
+    }
+    const obj = (data || {}) as Partial<SupplementCatalogResponse>;
+    return {
+      items: Array.isArray(obj.items) ? obj.items : unwrapArray<SupplementCatalogItem>(data),
+      total: obj.total,
+      categories: Array.isArray(obj.categories) ? obj.categories : [],
+      brands: Array.isArray(obj.brands) ? obj.brands : [],
+    };
+  },
+  getMySupplements: (date?: string) =>
+    request<UserSupplementsResponse>(`/api/supplements/my${qs({ date })}`),
+  addMySupplement: (body: UserSupplementCreateInput) =>
+    request<UserSupplement>('/api/supplements/my', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateMySupplement: (
+    itemId: number,
+    body: Partial<UserSupplementCreateInput & { is_active: boolean }>
+  ) =>
+    request<UserSupplement>(`/api/supplements/my/${itemId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteMySupplement: (itemId: number) =>
+    request<{ ok: boolean }>(`/api/supplements/my/${itemId}`, { method: 'DELETE' }),
+  logSupplementTaken: (body: {
+    user_supplement_id: number;
+    date: string;
+    meal_context?: string;
+  }) =>
+    request<{ ok: boolean; taken_at?: string }>('/api/supplements/log', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  undoSupplementLog: (userSupplementId: number, date: string) =>
+    request<{ ok: boolean }>(`/api/supplements/log/${userSupplementId}${qs({ date })}`, {
+      method: 'DELETE',
+    }),
+  triggerMealSupplements: (body: MealSupplementTriggerRequest) =>
+    request<MealSupplementTriggerResponse>('/api/supplements/meal-trigger', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getSupplementAiReview: () =>
+    request<SupplementAiReviewResponse>('/api/supplements/ai-review', {
+      method: 'POST',
     }),
 };
 

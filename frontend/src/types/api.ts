@@ -676,3 +676,112 @@ export interface AiTestConnectionResponse {
   reply_preview?: string;
   available_models?: string[];
 }
+
+// ---------- Supplements & Meal-Triggered Reminders ----------
+export type SupplementTimingRule =
+  | 'yagli_ogunle'
+  | 'herhangi_ogun'
+  | 'ac_karnina'
+  | 'antrenman_oncesi'
+  | 'antrenman_sonrasi'
+  | 'gece_yatmadan'
+  | string;
+
+export interface SupplementCatalogItem {
+  id: number;
+  name: string;
+  brand: string;
+  category: string;
+  serving_size: string;
+  key_ingredients: string;
+  timing_rule: SupplementTimingRule;
+  default_time: string;
+  meal_trigger_tip: string;
+  interaction_warning: string;
+  evidence_grade: 'A' | 'B' | 'C' | string;
+}
+
+export interface SupplementCatalogResponse {
+  items: SupplementCatalogItem[];
+  total?: number;
+  categories?: string[];
+  brands?: string[];
+}
+
+export interface UserSupplement {
+  id: number;
+  catalog_id?: number | null;
+  name: string;
+  brand: string;
+  category: string;
+  dose: string;
+  timing_rule: SupplementTimingRule;
+  reminder_time: string;
+  notes: string;
+  is_active: boolean;
+  taken_today: boolean;
+  taken_at?: string | null;
+  meal_trigger_tip?: string;
+  interaction_warning?: string;
+  evidence_grade?: string;
+}
+
+export interface UserSupplementsResponse {
+  date: string;
+  items: UserSupplement[];
+  taken_count?: number;
+  total_active?: number;
+  total_count?: number;
+  adherence_pct?: number;
+  compliance_pct?: number;
+}
+
+export interface UserSupplementCreateInput {
+  catalog_id?: number | null;
+  name?: string;
+  brand?: string;
+  category?: string;
+  dose?: string;
+  timing_rule?: SupplementTimingRule;
+  reminder_time?: string;
+  notes?: string;
+}
+
+export interface MealSupplementTriggerRequest {
+  date: string;
+  meal_time: string;
+  meal_type: MealType | string;
+  meal_fat_g: number;
+  meal_carbs_g: number;
+  has_caffeine_or_dairy: boolean;
+  meal_note?: string;
+}
+
+export interface MealSupplementReminder {
+  user_supplement_id: number;
+  name: string;
+  brand?: string;
+  dose?: string;
+  timing_rule: SupplementTimingRule;
+  action: 'take_now' | 'take_with_fatty_meal' | 'delay' | 'tonight' | 'info' | string;
+  message: string;
+  suggested_time?: string | null;
+  warning?: string | null;
+}
+
+export interface MealSupplementTriggerResponse {
+  date?: string;
+  meal_time?: string;
+  reminders: MealSupplementReminder[];
+  summary?: string;
+}
+
+export interface SupplementAiReviewResponse {
+  review?: string;
+  analysis?: string;
+  comment?: string;
+  ai_comment?: string;
+  model_used?: string | null;
+  fallback_reason?: string | null;
+  adherence_7d_pct?: number | null;
+}

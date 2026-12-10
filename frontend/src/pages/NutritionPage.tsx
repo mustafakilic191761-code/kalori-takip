@@ -1,28 +1,39 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BookmarkPlus,
   Check,
   Globe,
   Layers,
   Loader2,
   Pencil,
+  Pill,
   Plus,
   ScanBarcode,
   Search,
   Star,
   Trash2,
   Utensils,
+  X,
 } from 'lucide-react';
 import type {
   EntryStatus,
   ExternalFoodCandidate,
   Food,
+  MealSupplementReminder,
   MealTemplate,
   MealType,
   NutritionDayResponse,
 } from '../types/api';
-import { api } from '../lib/api';
-import { MEAL_LABELS, MEAL_ORDER, SEED_FOOD_CATEGORIES, fmtDateTr, fmtNum } from '../lib/format';
+import { api, getCurrentTimeStr } from '../lib/api';
+import {
+  MEAL_LABELS,
+  MEAL_ORDER,
+  SEED_FOOD_CATEGORIES,
+  fmtDateTr,
+  fmtNum,
+  previewFoodMacros,
+} from '../lib/format';
 import { AddFoodModal } from '../components/AddFoodModal';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { CustomFoodModal } from '../components/CustomFoodModal';
@@ -90,6 +101,10 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
   const [externalSearchedFor, setExternalSearchedFor] = useState<string | null>(null);
   const [searchingExternal, setSearchingExternal] = useState(false);
   const [importingExternalIdx, setImportingExternalIdx] = useState<number | null>(null);
+
+  // Post-meal Supplement Reminder banner state
+  const [mealReminders, setMealReminders] = useState<MealSupplementReminder[]>([]);
+  const [markingReminderId, setMarkingReminderId] = useState<number | null>(null);
 
   const [templates, setTemplates] = useState<MealTemplate[]>([]);
   const [loadingTemplates, setLoadingTemplates] = useState(false);
@@ -229,6 +244,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
   };
 
   const handleAddEntry = async (payload: Parameters<typeof api.createNutritionEntry>[0]) => {
+    const foodRef = selectedFood;
     try {
       await api.createNutritionEntry(payload);
       onToast(
@@ -238,10 +254,58 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
           : 'Besin bugünün planına eklendi.'
       );
       loadTemplatesAndDay();
+
+      // Background meal-triggered supplement reminder check (non-blocking)
+      if (payload.status === 'eaten') {
+        const macros = foodRef
+          ? previewFoodMacros(foodRef, payload.grams || 100, payload.state || 'raw')
+          : { fat_g: 0, carbs_g: 0 };
+        const nameLower = normalizeTr(`${foodRef?.name || ''} ${foodRef?.category || ''}`);
+        const hasCaffeineOrDairy = /(kahve|espresso|latte|cappuccino|cay|sut|yogurt|peynir|kefir|ayran)/.test(
+          nameLower
+        );
+        api
+          .triggerMealSupplements({
+            date: payload.date,
+            meal_time: payload.logged_at || getCurrentTimeStr(),
+            meal_type: payload.meal_type,
+            meal_fat_g: Math.round((macros.fat_g || 0) * 10) / 10,
+            meal_carbs_g: Math.round((macros.carbs_g || 0) * 10) / 10,
+            has_caffeine_or_dairy: hasCaffeineOrDairy,
+            meal_note: foodRef?.name || '',
+          })
+          .then((res) => {
+            if (res.reminders && res.reminders.length > 0) {
+              setMealReminders(res.reminders);
+            }
+          })
+          .catch(() => {
+            // non-blocking
+          });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Besin eklenemedi.';
       onToast('error', msg);
       throw err;
+    }
+  };
+
+  const handleMarkMealReminderTaken = async (rem: MealSupplementReminder) => {
+    setMarkingReminderId(rem.user_supplement_id);
+    try {
+      await api.logSupplementTaken({
+        user_supplement_id: rem.user_supplement_id,
+        date: selectedDate,
+        meal_context: 'Öğün sonrası hatırlatıcı',
+      });
+      setMealReminders((prev) =>
+        prev.filter((r) => r.user_supplement_id !== rem.user_supplement_id)
+      );
+      onToast('success', `${rem.name} alındı ✓`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Takviye işaretlenemedi.');
+    } finally {
+      setMarkingReminderId(null);
     }
   };
 
@@ -422,6 +486,95 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
           </button>
         </div>
       </div>
+
+      {mealReminders.length > 0 && (
+        <div className="card-athletic rounded-2xl p-4 space-y-3 border-cyan-500/40 bg-gradient-to-br from-cyan-500/12 via-zinc-950/95 to-emerald-500/10">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center shrink-0">
+                <Pill className="w-4 h-4 text-cyan-300" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold text-cyan-200">
+                  Öğün Sonrası Vitamin / Kreatin Hatırlatıcısı
+                </h2>
+                <p className="text-[11px] text-zinc-400">
+                  Az önce kaydettiğin öğüne göre bugün henüz almadığın takviyelerin:
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMealReminders([])}
+              className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
+              aria-label="Hatırlatıcıyı kapat"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {mealReminders.map((rem) => {
+              const isDelay = rem.action === 'delay';
+              const isTakeNow = rem.action === 'take_now';
+              return (
+                <div
+                  key={rem.user_supplement_id}
+                  className={`rounded-xl border p-3 flex items-start justify-between gap-2.5 ${
+                    isTakeNow
+                      ? 'bg-emerald-500/10 border-emerald-500/35'
+                      : isDelay
+                      ? 'bg-rose-500/10 border-rose-500/35'
+                      : 'bg-amber-500/10 border-amber-500/35'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-extrabold text-zinc-100">{rem.name}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                          isTakeNow
+                            ? 'bg-emerald-500 text-zinc-950'
+                            : isDelay
+                            ? 'bg-rose-500 text-zinc-950'
+                            : 'bg-amber-400 text-zinc-950'
+                        }`}
+                      >
+                        {isTakeNow ? 'ŞİMDİ AL' : isDelay ? 'ERTELE' : 'HATIRLATMA'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-200 leading-relaxed">{rem.message}</p>
+                    {rem.suggested_time && (
+                      <p className="text-[10px] text-cyan-300 font-mono">
+                        Önerilen saat: {rem.suggested_time}
+                      </p>
+                    )}
+                    {rem.warning && (
+                      <p className="text-[10px] text-amber-300 flex items-start gap-1">
+                        <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                        <span>{rem.warning}</span>
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={markingReminderId === rem.user_supplement_id}
+                    onClick={() => handleMarkMealReminderTaken(rem)}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-extrabold text-[11px] shrink-0 flex items-center gap-1"
+                  >
+                    {markingReminderId === rem.user_supplement_id ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Check className="w-3 h-3" />
+                    )}
+                    Aldım ✓
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {subTab === 'catalog' ? (
         <div className="space-y-3.5">

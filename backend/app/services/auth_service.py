@@ -683,6 +683,8 @@ def delete_user_by_admin(conn: DBConnection, admin_id: int, target_user_id: int)
         raise HTTPException(status_code=404, detail=f"Kullanıcı bulunamadı (id={target_user_id}).")
     # Explicit cleanup guarantees zero orphaned rows on both fresh AND v1-migrated SQLite DBs
     for tbl in (
+        "supplement_logs",
+        "user_supplements",
         "user_magic_links",
         "ai_usage_logs",
         "nutrition_entries",

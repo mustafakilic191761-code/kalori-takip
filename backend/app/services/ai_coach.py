@@ -805,6 +805,15 @@ def build_live_user_context(
         mem_str = " | ".join(f"[{m['category']}] {m['fact']}" for m in memories[:12])
         lines.append(f"KALICI HAFIZA (Kullanıcı hakkında hatırladıkların): {mem_str}")
 
+    try:
+        from app.services.supplement_service import get_ai_supplements_context_line
+
+        supp_line = get_ai_supplements_context_line(conn, user_id, today)
+        if supp_line:
+            lines.append(supp_line)
+    except Exception:
+        pass
+
     return {
         "profile": profile,
         "today": day_today,

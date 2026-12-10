@@ -8,6 +8,7 @@ import {
   Flame,
   LayoutGrid,
   LogOut,
+  Pill,
   Scale,
   Settings,
   Sparkles,
@@ -26,6 +27,7 @@ export type NavTab =
   | 'whatif'
   | 'workout'
   | 'weight'
+  | 'supplements'
   | 'coaches'
   | 'chat'
   | 'settings';
@@ -55,13 +57,14 @@ const ALL_NAV_ITEMS: NavItem[] = [
   { id: 'whatif', label: 'Bunu Yesem?', shortLabel: 'Ne Olur?', icon: Sparkles, accent: 'text-amber-400' },
   { id: 'workout', label: 'Antrenman', shortLabel: 'İdman', icon: Dumbbell },
   { id: 'weight', label: 'Kilo & Trend', shortLabel: 'Kilo', icon: Scale },
+  { id: 'supplements', label: 'Takviye & Vitamin', shortLabel: 'Takviye', icon: Pill, accent: 'text-cyan-400' },
   { id: 'coaches', label: 'Türk Koçlar', shortLabel: 'Koçlar', icon: Users },
   { id: 'chat', label: 'AI Koç Sohbet', shortLabel: 'AI Koç', icon: Bot, accent: 'text-emerald-400' },
   { id: 'settings', label: 'Ayarlar & Yedek', shortLabel: 'Ayarlar', icon: Settings },
 ];
 
 const MOBILE_PRIMARY_TABS: NavTab[] = ['dashboard', 'nutrition', 'whatif', 'workout', 'chat'];
-const MOBILE_MORE_TABS: NavTab[] = ['weight', 'coaches', 'settings'];
+const MOBILE_MORE_TABS: NavTab[] = ['weight', 'supplements', 'coaches', 'settings'];
 
 function getHealthAiSummary(health: HealthResponse | null): {
   aiReady: boolean;

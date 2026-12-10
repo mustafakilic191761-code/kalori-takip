@@ -46,6 +46,9 @@ _ID_PK_TABLES = {
     "ai_memory",
     "ai_usage_logs",
     "user_magic_links",
+    "supplement_catalog",
+    "user_supplements",
+    "supplement_logs",
     "lora_feedback",
 }
 
@@ -647,6 +650,48 @@ def _build_schema_statements(engine: str) -> list[str]:
             created_at TEXT NOT NULL DEFAULT ''
         )
         """,
+        f"""
+        CREATE TABLE IF NOT EXISTS supplement_catalog (
+            id {pk},
+            name TEXT NOT NULL UNIQUE,
+            brand TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'genel',
+            serving_size TEXT NOT NULL DEFAULT '',
+            key_ingredients TEXT NOT NULL DEFAULT '',
+            timing_rule TEXT NOT NULL DEFAULT 'herhangi_ogun',
+            default_time TEXT NOT NULL DEFAULT '09:00',
+            meal_trigger_tip TEXT NOT NULL DEFAULT '',
+            interaction_warning TEXT NOT NULL DEFAULT '',
+            evidence_grade TEXT NOT NULL DEFAULT 'B - Orta Kanıt'
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS user_supplements (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            catalog_id INTEGER NULL REFERENCES supplement_catalog(id) ON DELETE SET NULL,
+            name TEXT NOT NULL,
+            brand TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'genel',
+            dose TEXT NOT NULL DEFAULT '',
+            timing_rule TEXT NOT NULL DEFAULT 'herhangi_ogun',
+            reminder_time TEXT NOT NULL DEFAULT '09:00',
+            notes TEXT NOT NULL DEFAULT '',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS supplement_logs (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            user_supplement_id INTEGER NOT NULL REFERENCES user_supplements(id) ON DELETE CASCADE,
+            log_date TEXT NOT NULL,
+            taken_at TEXT NOT NULL,
+            meal_context TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT ''
+        )
+        """,
         # Indexes
         "CREATE INDEX IF NOT EXISTS idx_foods_search_norm ON foods(search_norm)",
         "CREATE INDEX IF NOT EXISTS idx_foods_category ON foods(category)",
@@ -669,6 +714,9 @@ def _build_schema_statements(engine: str) -> list[str]:
         "CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_user_created ON ai_usage_logs(user_id, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_user_magic_links_token_hash ON user_magic_links(token_hash)",
         "CREATE INDEX IF NOT EXISTS idx_user_magic_links_user ON user_magic_links(user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_supplement_catalog_cat ON supplement_catalog(category)",
+        "CREATE INDEX IF NOT EXISTS idx_user_supplements_user ON user_supplements(user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_supplement_logs_user_date ON supplement_logs(user_id, log_date)",
     ]
 
 
@@ -1043,8 +1091,10 @@ def init_db() -> None:
         from app.seed_exercises import seed_exercises
         from app.seed_foods import seed_foods
         from app.seed_knowledge import seed_knowledge
+        from app.seed_supplements import seed_supplements_catalog
 
         seed_foods(conn)
         seed_exercises(conn)
         seed_coaches(conn)
         seed_knowledge(conn)
+        seed_supplements_catalog(conn)

@@ -10,6 +10,7 @@ import { NutritionPage } from './pages/NutritionPage';
 import { WhatIfPage } from './pages/WhatIfPage';
 import { WorkoutPage } from './pages/WorkoutPage';
 import { WeightPage } from './pages/WeightPage';
+import { SupplementsPage } from './pages/SupplementsPage';
 import { CoachesPage } from './pages/CoachesPage';
 import { CoachChatPage, type PendingChatIntent } from './pages/CoachChatPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -30,6 +31,7 @@ const TAB_ROUTES: Record<NavTab, string> = {
   whatif: '/bunu-yesem',
   workout: '/antrenman',
   weight: '/kilo',
+  supplements: '/takviye',
   coaches: '/koclar',
   chat: '/ai-koc',
   settings: '/ayarlar',
@@ -48,6 +50,9 @@ const ROUTE_ALIASES: Record<string, NavTab> = {
   '/workouts': 'workout',
   '/kilo': 'weight',
   '/weight': 'weight',
+  '/takviye': 'supplements',
+  '/takviyeler': 'supplements',
+  '/supplements': 'supplements',
   '/koclar': 'coaches',
   '/coaches': 'coaches',
   '/ai-koc': 'chat',
@@ -483,6 +488,14 @@ export function App() {
             profile={profile}
             onProfileRefresh={refreshProfile}
             onAskCoach={(prompt) => handleOpenChatWithPrompt(prompt, 'general')}
+            onToast={pushToast}
+          />
+        )}
+
+        {activeTab === 'supplements' && (
+          <SupplementsPage
+            selectedDate={selectedDate}
+            onQuotaRefresh={refreshUser}
             onToast={pushToast}
           />
         )}
