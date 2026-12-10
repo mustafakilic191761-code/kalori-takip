@@ -121,7 +121,10 @@ def send_push_to_user(
         return {"sent": 0, "failed": 0, "subscriptions": 0}
 
     _, priv_key = ensure_vapid_keys(conn)
-    vapid_claims = {"sub": os.environ.get("VAPID_SUBJECT") or "mailto:admin@kaloritakip.local"}
+    raw_sub = (os.environ.get("VAPID_SUBJECT") or "").strip()
+    if not raw_sub or raw_sub.lower().endswith(".local"):
+        raw_sub = "https://kalori-takip-qrcp.onrender.com"
+    vapid_claims = {"sub": raw_sub}
     payload_str = json.dumps(
         {"title": title, "body": body, "url": url, "tag": tag},
         ensure_ascii=False,

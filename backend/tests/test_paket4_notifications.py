@@ -130,8 +130,11 @@ def test_reminders_crud_post_meal_dispatch_lockscreen_and_410_cleanup(
 
     # 3. Mock pywebpush.webpush: healthy succeeds, dead-410 raises WebPushException(410)
     sent_payloads: list[dict[str, Any]] = []
+    captured_claims: list[dict[str, Any]] = []
 
     def fake_webpush(subscription_info: dict, data: str, **kwargs: Any) -> None:
+        if "vapid_claims" in kwargs:
+            captured_claims.append(dict(kwargs["vapid_claims"]))
         if "dead-410" in subscription_info["endpoint"]:
             raise pywebpush.WebPushException(
                 "Gone", response=SimpleNamespace(status_code=410)
@@ -139,12 +142,17 @@ def test_reminders_crud_post_meal_dispatch_lockscreen_and_410_cleanup(
         sent_payloads.append(json.loads(data))
 
     monkeypatch.setattr(pywebpush, "webpush", fake_webpush)
+    monkeypatch.setenv("VAPID_SUBJECT", "mailto:admin@kaloritakip.local")
 
-    # Test /api/notifications/test -> sends to healthy, fails & prunes dead-410!
+    # Test /api/notifications/test -> sends to healthy, fails & prunes dead-410, and never uses .local VAPID sub!
     t_res = client.post("/api/notifications/test")
     assert t_res.status_code == 200
     assert t_res.json()["sent"] == 1
     assert t_res.json()["failed"] == 1
+    assert len(captured_claims) >= 1
+    sub_val = str(captured_claims[0].get("sub") or "")
+    assert ".local" not in sub_val.lower()
+    assert sub_val.startswith("https://")
     with get_conn() as conn:
         rem_subs = conn.execute("SELECT endpoint FROM push_subscriptions").fetchall()
     assert len(rem_subs) == 1 and rem_subs[0]["endpoint"] == "https://push.example/healthy-1"
