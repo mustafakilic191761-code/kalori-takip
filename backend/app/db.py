@@ -51,6 +51,7 @@ _ID_PK_TABLES = {
     "supplement_logs",
     "push_subscriptions",
     "user_reminders",
+    "user_widget_tokens",
     "lora_feedback",
 }
 
@@ -720,6 +721,15 @@ def _build_schema_statements(engine: str) -> list[str]:
             created_at TEXT NOT NULL DEFAULT ''
         )
         """,
+        f"""
+        CREATE TABLE IF NOT EXISTS user_widget_tokens (
+            id {pk},
+            user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+            token TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL DEFAULT '',
+            rotated_at TEXT NOT NULL DEFAULT ''
+        )
+        """,
         # Indexes
         "CREATE INDEX IF NOT EXISTS idx_foods_search_norm ON foods(search_norm)",
         "CREATE INDEX IF NOT EXISTS idx_foods_category ON foods(category)",
@@ -747,6 +757,7 @@ def _build_schema_statements(engine: str) -> list[str]:
         "CREATE INDEX IF NOT EXISTS idx_supplement_logs_user_date ON supplement_logs(user_id, log_date)",
         "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id)",
         "CREATE INDEX IF NOT EXISTS idx_user_reminders_user ON user_reminders(user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_user_widget_tokens_token ON user_widget_tokens(token)",
     ]
 
 

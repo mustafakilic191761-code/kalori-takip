@@ -851,3 +851,30 @@ export interface NotificationTestResponse {
   subscriptions: number;
   message?: string;
 }
+
+// ---------- Lockscreen & Homescreen Live Widget ----------
+export interface WidgetTokenResponse {
+  token: string;
+  summary_path: string;
+  ios_script_path: string;
+  rotated_at?: string | null;
+}
+
+export interface WidgetSummaryResponse {
+  calories_target: number;
+  calories_consumed: number;
+  calories_left: number;
+  protein_target: number;
+  protein_consumed: number;
+  protein_left: number;
+  carbs_consumed: number;
+  fat_consumed: number;
+  water_liters: number;
+  supplements_total: number;
+  supplements_taken: number;
+  supplements_pending: string[];
+  lockscreen_line: string;
+  display_name: string;
+  date: string;
+  updated_at: string;
+}

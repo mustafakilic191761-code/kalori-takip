@@ -46,6 +46,7 @@ import { ACTIVITY_LABELS, MEAL_PATTERN_LABELS, fmtNum } from '../lib/format';
 import { useModalBehavior } from '../lib/useModal';
 import { NumericInput } from '../components/NumericInput';
 import { NotificationsPwaPanel } from '../components/NotificationsPwaPanel';
+import { WidgetSetupPanel } from '../components/WidgetSetupPanel';
 
 interface SettingsPageProps {
   user: AuthUser;
@@ -1170,6 +1171,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {/* 0.5. NOTIFICATIONS, SCHEDULED REMINDERS & PWA INSTALL GUIDE */}
       <NotificationsPwaPanel onToast={onToast} />
+
+      {/* 0.6. LOCKSCREEN & HOMESCREEN LIVE WIDGET CENTER */}
+      <WidgetSetupPanel shareBaseOrigin={shareBaseOrigin} onToast={onToast} />
 
       {/* 1. AI SETTINGS: ADMIN SERVER CONFIG vs FRIEND PREFERENCES */}
       {isAdmin ? (

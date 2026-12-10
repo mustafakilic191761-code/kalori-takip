@@ -591,3 +591,30 @@ class PostMealReminderRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=120)
     body: str = Field(..., min_length=1, max_length=400)
     reminder_type: ReminderType = "supplement"
+
+
+# ---------- 3.14 Live Lockscreen & Home Widget (Paket 5) ----------
+class WidgetTokenResponse(BaseModel):
+    token: str
+    summary_path: str
+    ios_script_path: str
+    rotated_at: str
+
+
+class WidgetSummaryResponse(BaseModel):
+    display_name: str
+    date: str
+    calories_target: int
+    calories_consumed: int
+    calories_left: int
+    protein_target: int
+    protein_consumed: int
+    protein_left: int
+    carbs_consumed: int
+    fat_consumed: int
+    water_liters: float
+    supplements_total: int
+    supplements_taken: int
+    supplements_pending: list[str]
+    lockscreen_line: str
+    updated_at: str

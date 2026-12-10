@@ -48,6 +48,8 @@ import type {
   UserSupplementCreateInput,
   UserSupplementsResponse,
   VapidPublicKeyResponse,
+  WidgetSummaryResponse,
+  WidgetTokenResponse,
   WeightLog,
   WeightSummaryResponse,
   WhatIfApplyRequest,
@@ -579,6 +581,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  // Live Lockscreen & Homescreen Widget
+  getWidgetToken: () => request<WidgetTokenResponse>('/api/widget/token'),
+  rotateWidgetToken: () =>
+    request<WidgetTokenResponse>('/api/widget/token/rotate', { method: 'POST' }),
+  getWidgetSummary: (wt: string) =>
+    request<WidgetSummaryResponse>(`/api/widget/summary${qs({ wt })}`),
 };
 
 export function toLocalDateStr(d: Date): string {
