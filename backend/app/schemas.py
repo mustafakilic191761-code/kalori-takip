@@ -171,6 +171,7 @@ class ProfileResponse(BaseModel):
 class FoodCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     brand: str | None = ""
+    barcode: str | None = ""
     market_tag: str | None = "Genel"
     category: str | None = "Genel"
     is_custom: bool = True
@@ -185,11 +186,16 @@ class FoodCreate(BaseModel):
     cooked_weight_ratio: float | None = Field(default=1.0, gt=0.05, le=15.0)
     unit_name: str | None = "porsiyon"
     unit_grams: float | None = Field(default=100.0, gt=0, le=5000)
+    serving_label: str | None = ""
+    serving_grams: float | None = Field(default=None, gt=0, le=5000)
+    source: str | None = "user"
+    is_estimated: bool | int = False
 
 
 class FoodUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     brand: str | None = None
+    barcode: str | None = None
     market_tag: str | None = None
     category: str | None = None
     is_favorite: bool | None = None
@@ -203,12 +209,17 @@ class FoodUpdate(BaseModel):
     cooked_weight_ratio: float | None = Field(default=None, gt=0.05, le=15.0)
     unit_name: str | None = None
     unit_grams: float | None = Field(default=None, gt=0, le=5000)
+    serving_label: str | None = None
+    serving_grams: float | None = Field(default=None, gt=0, le=5000)
+    source: str | None = None
+    is_estimated: bool | int | None = None
 
 
 class FoodResponse(BaseModel):
     id: int
     name: str
     brand: str
+    barcode: str = ""
     market_tag: str
     category: str
     is_custom: bool
@@ -223,6 +234,45 @@ class FoodResponse(BaseModel):
     cooked_weight_ratio: float
     unit_name: str
     unit_grams: float
+    serving_label: str = ""
+    serving_grams: float = 100.0
+    source: str = "seed"
+    is_estimated: bool = False
+
+
+class ExternalFoodCandidate(BaseModel):
+    name: str
+    brand: str = ""
+    barcode: str = ""
+    category: str = "Market"
+    calories_per_100g: float
+    protein_per_100g: float = 0.0
+    carbs_per_100g: float = 0.0
+    fat_per_100g: float = 0.0
+    fiber_per_100g: float = 0.0
+    sodium_mg_per_100g: float = 0.0
+    serving_label: str = ""
+    serving_grams: float = 100.0
+    source: str = "openfoodfacts"
+    is_estimated: bool = False
+
+
+class ExternalFoodImportRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    brand: str = ""
+    barcode: str = ""
+    category: str = "Market"
+    market_tag: str = "Market"
+    calories_per_100g: float = Field(..., ge=0, le=1000)
+    protein_per_100g: float = Field(default=0.0, ge=0, le=100)
+    carbs_per_100g: float = Field(default=0.0, ge=0, le=100)
+    fat_per_100g: float = Field(default=0.0, ge=0, le=100)
+    fiber_per_100g: float = Field(default=0.0, ge=0, le=100)
+    sodium_mg_per_100g: float = Field(default=0.0, ge=0, le=50000)
+    serving_label: str = ""
+    serving_grams: float = Field(default=100.0, gt=0, le=5000)
+    source: str = "openfoodfacts"
+    is_estimated: bool = False
 
 
 # ---------- 3.4 Nutrition & Templates ----------

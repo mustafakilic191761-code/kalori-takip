@@ -10,7 +10,9 @@
 - `NutritionPage` tek `/api/foods` isteği + 40'arlı sayfalama, `OnboardingModal`/`SettingsPage` 3'lü Kilo Ver/Koru/Al mod seçici (`-1.5..+2.0`), `DashboardPage` adım/uyku clamp, `WhatIfPage` boş gramaj `onBlur` koruması.
 ## Faz 5 — Besin Kataloğu Genişletme (Tamamlandı)
 - `seed_foods.py` içine 80-100+ yeni Türk ev yemeği, sokak lezzeti, market fit ürünü ve kahve/içecek eklenmesi + idempotent seed doğrulaması.
-## Paket 1 — Hızlı Arkadaş Ekleme, Tek Tıkla Magic Link, QR & Mobil Bağlantı Dayanıklılığı (Tamamlandı)
+## Paket 1 — Hızlı Arkadaş Ekleme, Tek Tıkla Magic Link, QR & Mobil Bağlantı Dayanıklılığı (Tamamlandı: `81864a5`)
 - `user_magic_links` tablosu (SQLite + PostgreSQL), `POST /api/admin/users/quick-create`, `POST /api/admin/users/{id}/magic-link`, `POST /api/auth/magic-login` (365 günlük oturum, `max_uses=5`, rate-limit korumalı), Türkçe kullanıcı adı otomatik üretimi, yerel QR kod (`qrcode`), Admin tek tık arkadaş ekleme & WhatsApp paylaşımı, `index.html` 30s boot watchdog ve `App.tsx` 10×3.5s (~40s) mobil bootstrap dayanıklılığı (`76 passed, 0 failed`, `frontend/dist` 0 hata).
+## Paket 2 — 3.891 Ürün Kataloğu (2.384 Barkodlu Market + 818 Esnaf/Pastane/Sokak Taslak Porsiyon), Open Food Facts Canlı Arama & Kamera Barkod Okuyucu (Tamamlandı)
+- `scripts/build_foods_catalog.py` + `backend/app/data/foods_catalog_tr.json` (3.472 ürün, mevcut 505 `seed_foods.py` ile toplam **3.891 benzersiz ürün**; 2.384 gerçek barkodlu Türkiye market ürünü + 818 `is_estimated=1` esnaf/pastane/sokak/zincir taslak porsiyon), idempotent `foods` v2 migrasyonu + hızlı toplu bulk seed, `GET /api/foods/barcode/{barcode}`, `GET /api/foods/external-search`, `POST /api/foods/import-external`, kamera/manuel `BarcodeScannerModal` ve tek tık porsiyon seçici (`78 passed, 0 failed`, `frontend/dist` 0 hata).
 
-**Sıradaki Adım:** Paket 1 canlı dağıtım doğrulaması ve sıradaki paket planlaması.
+**Sıradaki Adım:** Paket 2 canlı dağıtım doğrulaması ve sıradaki paket planlaması.

@@ -20,6 +20,7 @@ import type {
   DailyMetrics,
   Exercise,
   ExerciseHistoryResponse,
+  ExternalFoodCandidate,
   Food,
   FoodCreateInput,
   HealthResponse,
@@ -275,6 +276,17 @@ export const api = {
   deleteFood: (id: number) => request<void>(`/api/foods/${id}`, { method: 'DELETE' }),
   toggleFavoriteFood: (id: number) =>
     request<Food>(`/api/foods/${id}/favorite`, { method: 'POST' }),
+  lookupBarcode: (barcode: string) =>
+    request<Food>(`/api/foods/barcode/${encodeURIComponent(barcode.trim())}`),
+  searchExternalFoods: async (q: string) => {
+    const data = await request<unknown>(`/api/foods/external-search${qs({ q: q.trim() })}`);
+    return unwrapArray<ExternalFoodCandidate>(data);
+  },
+  importExternalFood: (body: ExternalFoodCandidate) =>
+    request<Food>('/api/foods/import-external', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   // Nutrition & Templates
   getNutritionDay: (date: string) =>

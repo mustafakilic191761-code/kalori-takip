@@ -382,6 +382,11 @@ def _build_schema_statements(engine: str) -> list[str]:
             cooked_weight_ratio {flt} NOT NULL DEFAULT 1.0,
             unit_name TEXT NOT NULL DEFAULT 'porsiyon',
             unit_grams {flt} NOT NULL DEFAULT 100.0,
+            barcode TEXT NOT NULL DEFAULT '',
+            serving_label TEXT NOT NULL DEFAULT '',
+            serving_grams {flt} NOT NULL DEFAULT 100.0,
+            source TEXT NOT NULL DEFAULT 'seed',
+            is_estimated INTEGER NOT NULL DEFAULT 0,
             search_norm TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT ''
         )
@@ -931,6 +936,27 @@ def _migrate_v1_sqlite_if_needed(conn: DBConnection) -> None:
         conn.execute("PRAGMA foreign_keys = ON;")
 
 
+def _ensure_foods_v2_columns(conn: DBConnection) -> None:
+    """Idempotently add Paket 2 foods columns (barcode, serving_label, serving_grams, source, is_estimated) on SQLite & PostgreSQL."""
+    if not conn.table_exists("foods"):
+        return
+    cols = set(conn.table_columns("foods"))
+    flt = "REAL" if conn.engine == "sqlite" else "DOUBLE PRECISION"
+    additions = [
+        ("brand", "TEXT NOT NULL DEFAULT ''"),
+        ("barcode", "TEXT NOT NULL DEFAULT ''"),
+        ("serving_label", "TEXT NOT NULL DEFAULT ''"),
+        ("serving_grams", f"{flt} NOT NULL DEFAULT 100"),
+        ("source", "TEXT NOT NULL DEFAULT 'seed'"),
+        ("is_estimated", "INTEGER NOT NULL DEFAULT 0"),
+    ]
+    for col_name, col_def in additions:
+        if col_name not in cols:
+            conn.execute(f"ALTER TABLE foods ADD COLUMN {col_name} {col_def}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_foods_barcode ON foods(barcode)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_foods_category ON foods(category)")
+
+
 def _ensure_app_config(conn: DBConnection) -> None:
     now = now_iso()
     defaults = {
@@ -956,6 +982,7 @@ def init_db() -> None:
         for stmt in _build_schema_statements(conn.engine):
             conn.execute(stmt)
 
+        _ensure_foods_v2_columns(conn)
         now = now_iso()
         _ensure_app_config(conn)
 

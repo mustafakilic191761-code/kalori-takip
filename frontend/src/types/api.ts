@@ -119,7 +119,8 @@ export type ProfileUpdateInput = Partial<Omit<Profile, 'id'>>;
 export interface Food {
   id: number;
   name: string;
-  brand: string;
+  brand?: string;
+  barcode?: string | null;
   market_tag: string;
   category: string;
   is_custom: boolean;
@@ -134,11 +135,16 @@ export interface Food {
   cooked_weight_ratio: number;
   unit_name: string | null;
   unit_grams: number | null;
+  serving_label?: string | null;
+  serving_grams?: number | null;
+  source?: string | null;
+  is_estimated?: boolean | number;
 }
 
-export interface FoodCreateInput {
+export interface ExternalFoodCandidate {
   name: string;
   brand?: string;
+  barcode?: string;
   market_tag?: string;
   category?: string;
   calories_per_100g: number;
@@ -151,6 +157,33 @@ export interface FoodCreateInput {
   cooked_weight_ratio?: number;
   unit_name?: string | null;
   unit_grams?: number | null;
+  serving_label?: string | null;
+  serving_grams?: number | null;
+  source?: string;
+  is_estimated?: boolean | number;
+  image_url?: string | null;
+}
+
+export interface FoodCreateInput {
+  name: string;
+  brand?: string;
+  barcode?: string;
+  market_tag?: string;
+  category?: string;
+  calories_per_100g: number;
+  protein_per_100g: number;
+  carbs_per_100g: number;
+  fat_per_100g: number;
+  fiber_per_100g?: number;
+  sodium_mg_per_100g?: number;
+  default_state?: 'raw' | 'cooked';
+  cooked_weight_ratio?: number;
+  unit_name?: string | null;
+  unit_grams?: number | null;
+  serving_label?: string | null;
+  serving_grams?: number | null;
+  source?: string;
+  is_estimated?: boolean;
 }
 
 export type MealType =

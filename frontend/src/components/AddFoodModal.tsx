@@ -44,7 +44,17 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
 
   // Ürünün kendi default_state'ini koru (pişmiş Lahmacun/Menemen "pişmiş", çiğ Pirinç/Tavuk "çiğ" açılır!)
   const [state, setState] = useState<FoodState>(food.default_state === 'cooked' ? 'cooked' : 'raw');
-  const initialGrams = food.unit_grams && food.unit_grams > 0 ? food.unit_grams : 100;
+  const effectiveServingGrams =
+    food.serving_grams && food.serving_grams > 0
+      ? food.serving_grams
+      : food.unit_grams && food.unit_grams > 0
+      ? food.unit_grams
+      : null;
+  const hasServingPortion =
+    Boolean(effectiveServingGrams && effectiveServingGrams !== 100) ||
+    Boolean(food.serving_label && food.serving_label.trim().length > 0);
+  const servingBaseGrams = effectiveServingGrams || 100;
+  const initialGrams = effectiveServingGrams ?? 100;
   const [gramsVal, setGramsVal] = useState<number | null>(initialGrams);
   const [selectedMeasure, setSelectedMeasure] = useState<KitchenMeasure | null>(null);
   const [measureCount, setMeasureCount] = useState<number>(1);
@@ -121,7 +131,14 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 className="text-base font-bold text-zinc-50 leading-snug">{food.name}</h3>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <h3 className="text-base font-bold text-zinc-50 leading-snug">{food.name}</h3>
+              {Boolean(food.is_estimated) && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold">
+                  Esnaf / Taslak Porsiyon
+                </span>
+              )}
+            </div>
             <p className="text-xs text-zinc-400 mt-0.5">
               {[food.brand, food.market_tag, food.category].filter(Boolean).join(' • ')}
             </p>
@@ -181,17 +198,81 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
 
         {/* Gramaj & Hızlı Birim Butonları */}
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <label className="text-xs font-medium text-zinc-400 flex items-center gap-1.5">
               <Scale className="w-3.5 h-3.5 text-emerald-400" />
               Miktar (gram)
             </label>
-            {food.unit_name && food.unit_grams && (
+            {food.serving_label ? (
+              <span className="text-[11px] text-amber-300 font-semibold">
+                {food.serving_label}
+              </span>
+            ) : food.unit_name && food.unit_grams ? (
               <span className="text-[11px] text-zinc-400">
                 1 {food.unit_name} = {fmtNum(food.unit_grams, food.unit_grams < 5 ? 1 : 0)}g
               </span>
-            )}
+            ) : null}
           </div>
+
+          {hasServingPortion && (
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  {
+                    key: '0.5',
+                    label: '0.5 porsiyon',
+                    grams: Math.round(servingBaseGrams * 0.5 * 10) / 10,
+                    note: `0.5 porsiyon${food.serving_label ? ` (${food.serving_label})` : ''}`,
+                  },
+                  {
+                    key: '1',
+                    label: `1 adet/porsiyon (${fmtNum(servingBaseGrams, servingBaseGrams < 5 ? 1 : 0)}g)`,
+                    grams: Math.round(servingBaseGrams * 10) / 10,
+                    note: food.serving_label || '1 porsiyon',
+                  },
+                  {
+                    key: '1.5',
+                    label: '1.5',
+                    grams: Math.round(servingBaseGrams * 1.5 * 10) / 10,
+                    note: `1.5 porsiyon`,
+                  },
+                  {
+                    key: '2',
+                    label: '2 adet',
+                    grams: Math.round(servingBaseGrams * 2 * 10) / 10,
+                    note: `2 porsiyon`,
+                  },
+                  {
+                    key: '100g',
+                    label: '100g',
+                    grams: 100,
+                    note: '',
+                  },
+                ] as const
+              ).map((opt) => {
+                const active = Math.abs(grams - opt.grams) < 0.05 && !selectedMeasure;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => {
+                      setSelectedMeasure(null);
+                      setGramsVal(opt.grams);
+                      if (opt.note) setNotes(opt.note);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                      active
+                        ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                        : 'bg-emerald-500/12 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/22'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <div className="flex items-center gap-2">
             <NumericInput
               allowDecimal

@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from app.db import get_conn
-from app.seed_foods import SEED_FOODS, seed_foods
+from app.seed_foods import SEED_FOODS, get_merged_seed_catalog, seed_foods
 
 
 def test_seed_foods_catalog_size_and_no_duplicates() -> None:
@@ -81,7 +81,8 @@ def test_seed_foods_idempotent_and_preserves_custom_foods(client: TestClient) ->
             "SELECT id, name FROM foods WHERE is_custom = 0 ORDER BY id ASC"
         ).fetchall()
         initial_count = len(initial_rows)
-        assert initial_count == len(SEED_FOODS)
+        assert initial_count == len(get_merged_seed_catalog())
+        assert initial_count >= len(SEED_FOODS)
 
         # Call seed_foods twice back-to-back
         count_first = seed_foods(conn)
@@ -104,7 +105,8 @@ def test_seed_foods_idempotent_and_preserves_custom_foods(client: TestClient) ->
 
 def test_phase5_new_categories_searchable_via_api(client: TestClient) -> None:
     all_foods = client.get("/api/foods").json()
-    assert len(all_foods) == len(SEED_FOODS)
+    assert len(all_foods) == len(get_merged_seed_catalog())
+    assert len(all_foods) >= len(SEED_FOODS)
 
     # Spot-check each of the 4 Faz 5 groups via Turkish-normalized search
     queries_and_expected = [

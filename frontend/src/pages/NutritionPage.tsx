@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookmarkPlus,
   Check,
+  Globe,
   Layers,
   Loader2,
   Pencil,
   Plus,
+  ScanBarcode,
   Search,
   Star,
   Trash2,
@@ -13,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {
   EntryStatus,
+  ExternalFoodCandidate,
   Food,
   MealTemplate,
   MealType,
@@ -21,6 +24,7 @@ import type {
 import { api } from '../lib/api';
 import { MEAL_LABELS, MEAL_ORDER, SEED_FOOD_CATEGORIES, fmtDateTr, fmtNum } from '../lib/format';
 import { AddFoodModal } from '../components/AddFoodModal';
+import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { CustomFoodModal } from '../components/CustomFoodModal';
 
 interface NutritionPageProps {
@@ -79,6 +83,13 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
   const [selectedFood, setSelectedFood] = useState<Food | null>(null);
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [editingCustomFood, setEditingCustomFood] = useState<Food | null>(null);
+  const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
+
+  // External Open Food Facts live search state
+  const [externalResults, setExternalResults] = useState<ExternalFoodCandidate[]>([]);
+  const [externalSearchedFor, setExternalSearchedFor] = useState<string | null>(null);
+  const [searchingExternal, setSearchingExternal] = useState(false);
+  const [importingExternalIdx, setImportingExternalIdx] = useState<number | null>(null);
 
   const [templates, setTemplates] = useState<MealTemplate[]>([]);
   const [loadingTemplates, setLoadingTemplates] = useState(false);
@@ -108,6 +119,12 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
     setVisibleCount(PAGE_SIZE);
   }, [query, market, category, favoritesOnly]);
 
+  // Clear stale external search results when query changes
+  useEffect(() => {
+    setExternalResults([]);
+    setExternalSearchedFor(null);
+  }, [query]);
+
   const allCategories = useMemo(() => {
     const set = new Set<string>(SEED_FOOD_CATEGORIES);
     allFoods.forEach((f) => {
@@ -134,6 +151,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
         const haystack = [
           nameN,
           normalizeTr(food.brand),
+          normalizeTr(food.barcode),
           normalizeTr(food.market_tag),
           normalizeTr(food.category),
         ].join(' ');
@@ -285,6 +303,60 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
     }
   };
 
+  const handleSearchExternal = async () => {
+    const q = query.trim();
+    if (q.length < 2) {
+      onToast('info', 'Canlı market araması için en az 2 karakter yaz.');
+      return;
+    }
+    setSearchingExternal(true);
+    setExternalSearchedFor(q);
+    try {
+      const items = await api.searchExternalFoods(q);
+      setExternalResults(items);
+      if (items.length === 0) {
+        onToast('info', `"${q}" için Open Food Facts üzerinde eşleşen ürün bulunamadı.`);
+      }
+    } catch (err) {
+      onToast(
+        'error',
+        err instanceof Error ? err.message : 'Canlı market veritabanı araması başarısız oldu.'
+      );
+    } finally {
+      setSearchingExternal(false);
+    }
+  };
+
+  const handleImportExternal = async (candidate: ExternalFoodCandidate, idx: number) => {
+    setImportingExternalIdx(idx);
+    try {
+      const saved = await api.importExternalFood(candidate);
+      setAllFoods((prev) => {
+        if (prev.some((f) => f.id === saved.id)) {
+          return prev.map((f) => (f.id === saved.id ? saved : f));
+        }
+        return [saved, ...prev];
+      });
+      setSelectedFood(saved);
+      onToast('success', `"${saved.name}" kalıcı kataloğa eklendi ve seçildi!`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Ürün kataloğa aktarılamadı.');
+    } finally {
+      setImportingExternalIdx(null);
+    }
+  };
+
+  const handleBarcodeFoodFound = (food: Food) => {
+    setAllFoods((prev) => {
+      if (prev.some((f) => f.id === food.id)) {
+        return prev.map((f) => (f.id === food.id ? food : f));
+      }
+      return [food, ...prev];
+    });
+    setSelectedFood(food);
+    onToast('success', `Barkod eşleşti: ${food.name}`);
+  };
+
   const displayRemaining = dayData?.remaining_all ?? dayData?.remaining;
 
   return (
@@ -356,15 +428,26 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
           {/* Search + Category + Favorites */}
           <div className="card-athletic rounded-2xl p-3.5 space-y-3">
             <div className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="380+ Türk & market besininde ara (baldo pirinç, tavuk, sofra tuzu, lahmacun...)"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-zinc-950/90 border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
-                />
+              <div className="flex items-center gap-2 flex-1">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="3.000+ Türk & market besininde ara (ekler, kır pidesi, tavuk, barkod...)"
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-zinc-950/90 border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBarcodeModalOpen(true)}
+                  className="px-3 py-2.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
+                  title="Kamera veya elle barkod tara"
+                >
+                  <ScanBarcode className="w-4 h-4" />
+                  <span className="hidden sm:inline">Barkod Tara</span>
+                </button>
               </div>
 
               <div className="flex items-center gap-2">
@@ -476,6 +559,11 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                               Özel
                             </span>
                           )}
+                          {Boolean(food.is_estimated) && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
+                              Esnaf / Taslak Porsiyon
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
                           {[food.brand, food.market_tag, food.category].filter(Boolean).join(' • ')}
@@ -543,7 +631,11 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                         <span className="text-zinc-500">/100g</span>
                       </div>
                       <span className="text-zinc-400 text-[11px] shrink-0">
-                        {food.unit_name && food.unit_grams
+                        {food.serving_label
+                          ? food.serving_label
+                          : food.serving_grams && food.serving_grams !== 100
+                          ? `1 porsiyon (${fmtNum(food.serving_grams, food.serving_grams < 5 ? 1 : 0)}g)`
+                          : food.unit_name && food.unit_grams
                           ? `1 ${food.unit_name} = ${fmtNum(food.unit_grams, food.unit_grams < 5 ? 1 : 0)}g`
                           : food.default_state === 'raw'
                           ? 'Çiğ baz'
@@ -567,6 +659,87 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
               )}
             </div>
           )}
+
+          {/* Open Food Facts Live Market Search Panel */}
+          <div className="card-athletic rounded-2xl p-4 space-y-3 border-cyan-500/25">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-cyan-400 shrink-0" />
+                <div>
+                  <p className="text-xs font-bold text-zinc-100">
+                    Bulamadın mı? Canlı Market Veritabanında Ara (Open Food Facts)
+                  </p>
+                  <p className="text-[11px] text-zinc-400">
+                    Arama kutusundaki terimi canlı market veritabanında arar ve seçtiğin ürünü
+                    kataloğa kalıcı olarak ekler.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={searchingExternal || query.trim().length < 2}
+                onClick={handleSearchExternal}
+                className="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-50 border border-cyan-500/35 text-cyan-300 text-xs font-bold flex items-center justify-center gap-1.5 shrink-0"
+              >
+                {searchingExternal ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Globe className="w-3.5 h-3.5" />
+                )}
+                {searchingExternal
+                  ? 'Market Aranıyor...'
+                  : query.trim().length >= 2
+                  ? `"${query.trim()}" Canlı Ara`
+                  : 'Arama Kutusu Boş'}
+              </button>
+            </div>
+
+            {externalResults.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <p className="text-[11px] text-cyan-300 font-semibold">
+                  Open Food Facts Sonuçları ({externalResults.length} ürün — "{externalSearchedFor}")
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {externalResults.map((cand, idx) => (
+                    <div
+                      key={`${cand.barcode || cand.name}-${idx}`}
+                      className="rounded-xl bg-zinc-950/90 border border-zinc-800 p-3 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-zinc-100 truncate">{cand.name}</p>
+                        <p className="text-[11px] text-zinc-400 truncate">
+                          {[cand.brand, cand.barcode ? `Barkod: ${cand.barcode}` : '']
+                            .filter(Boolean)
+                            .join(' • ') || 'Open Food Facts'}
+                        </p>
+                        <div className="flex items-center gap-2 mt-1 text-[11px] tabular-nums">
+                          <span className="text-emerald-300 font-bold">
+                            {fmtNum(Math.round(cand.calories_per_100g))} kcal
+                          </span>
+                          <span className="text-cyan-300">P {fmtNum(cand.protein_per_100g, 1)}g</span>
+                          <span className="text-amber-300">K {fmtNum(cand.carbs_per_100g, 1)}g</span>
+                          <span className="text-rose-300">Y {fmtNum(cand.fat_per_100g, 1)}g</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={importingExternalIdx === idx}
+                        onClick={() => handleImportExternal(cand, idx)}
+                        className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-extrabold text-xs shrink-0 flex items-center gap-1"
+                      >
+                        {importingExternalIdx === idx ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="w-3.5 h-3.5" />
+                        )}
+                        Ekle & Seç
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         /* Templates Sub-Tab */
@@ -690,6 +863,13 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {barcodeModalOpen && (
+        <BarcodeScannerModal
+          onClose={() => setBarcodeModalOpen(false)}
+          onFoodFound={handleBarcodeFoodFound}
+        />
       )}
 
       {selectedFood && (

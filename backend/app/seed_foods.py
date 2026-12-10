@@ -1,10 +1,17 @@
-"""Seed 235+ Turkish cuisine, market (BİM, A101, Migros, CarrefourSA), home & restaurant foods."""
+"""Seed 505+ core Turkish foods + 3,000+ extended foods_catalog_tr.json (market, pastane, esnaf, chain)."""
 
 from __future__ import annotations
 
-import sqlite3
+import json
+import logging
+from pathlib import Path
+from typing import Any
 
 from app.utils import normalize_tr, now_iso
+
+logger = logging.getLogger(__name__)
+_CATALOG_JSON_PATH = Path(__file__).resolve().parent / "data" / "foods_catalog_tr.json"
+_MERGED_CACHE: tuple[float, list[tuple[Any, ...]]] | None = None
 
 # Tuple schema:
 # (name, brand, market_tag, category, cal, pro, carb, fat, fiber, sodium_mg, default_state, cooked_ratio, unit_name, unit_grams, is_favorite)
@@ -556,32 +563,33 @@ SEED_FOODS: list[tuple] = [
 ]
 
 
-def seed_foods(conn: sqlite3.Connection) -> int:
-    """Idempotently seed the Turkish & market food catalog."""
-    # Fix legacy misnamed item if present from v1 DB
-    conn.execute(
-        """
-        UPDATE foods
-        SET name = 'Torku Banada Miniki (Kakaolu Fındık Kreması)',
-            calories_per_100g = 539, protein_per_100g = 6.2, carbs_per_100g = 57.5,
-            fat_per_100g = 31.0, fiber_per_100g = 3.2, sodium_mg_per_100g = 42,
-            unit_name = 'paket', unit_grams = 20,
-            search_norm = ?
-        WHERE name = 'Torku Banada Miniki / Sade Helva' AND is_custom = 0
-        """,
-        (normalize_tr("Torku Banada Miniki (Kakaolu Fındık Kreması) Torku A101 Tatlı & Atıştırmalık"),),
-    )
+_CATEGORY_LABELS: dict[str, str] = {
+    "pastane_firin": "Pastane & Fırın",
+    "sokak_esnaf": "Sokak & Esnaf",
+    "zincir_restoran": "Zincir Restoran",
+    "ev_yemegi": "Ev Yemeği",
+    "market": "Market",
+    "tatli_atistirmalik": "Tatlı & Atıştırmalık",
+    "icecek": "İçecek",
+    "supplement": "Supplement",
+    "sut_urunleri": "Yumurta & Süt Ürünleri",
+    "et_tavuk": "Et & Tavuk",
+    "tahil_bakliyat": "Tahıl & Bakliyat",
+    "sebze_meyve": "Sebze & Meyve",
+    "kuruyemis_yag": "Yağ & Kuruyemiş",
+}
 
-    existing_count = conn.execute("SELECT COUNT(*) FROM foods WHERE is_custom = 0").fetchone()[0]
-    if existing_count >= len(SEED_FOODS):
-        return existing_count
 
-    existing_names = {
-        row["name"]
-        for row in conn.execute("SELECT name FROM foods WHERE is_custom = 0").fetchall()
-    }
-    now = now_iso()
-    batch: list[tuple] = []
+def get_merged_seed_catalog() -> list[tuple[Any, ...]]:
+    """Return deduplicated list of core SEED_FOODS + backend/app/data/foods_catalog_tr.json."""
+    global _MERGED_CACHE
+    mtime = _CATALOG_JSON_PATH.stat().st_mtime if _CATALOG_JSON_PATH.is_file() else -1.0
+    if _MERGED_CACHE is not None and _MERGED_CACHE[0] == mtime:
+        return _MERGED_CACHE[1]
+
+    merged: list[tuple[Any, ...]] = []
+    seen_norm: set[str] = set()
+
     for item in SEED_FOODS:
         (
             name,
@@ -600,10 +608,169 @@ def seed_foods(conn: sqlite3.Connection) -> int:
             unit_grams,
             is_fav,
         ) = item
-        if name in existing_names:
+        norm_name = normalize_tr(name)
+        if not norm_name or norm_name in seen_norm:
             continue
-        existing_names.add(name)
-        search_norm = normalize_tr(f"{name} {brand} {market_tag} {category}")
+        seen_norm.add(norm_name)
+        ug = float(unit_grams or 100.0)
+        un = (unit_name or "porsiyon").strip() or "porsiyon"
+        s_label = f"1 {un} ({int(round(ug))}g)" if ug != 100.0 else "100g"
+        merged.append(
+            (
+                name,
+                brand or "",
+                market_tag or "Genel",
+                category or "Genel",
+                int(is_fav),
+                float(cal),
+                float(pro),
+                float(carb),
+                float(fat),
+                float(fiber),
+                float(sodium),
+                default_state or "raw",
+                float(cooked_ratio or 1.0),
+                un,
+                ug,
+                "",  # barcode
+                s_label,
+                ug,  # serving_grams
+                "seed",
+                0,  # is_estimated
+            )
+        )
+
+    if _CATALOG_JSON_PATH.is_file():
+        try:
+            raw_items = json.loads(_CATALOG_JSON_PATH.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("Failed to parse %s: %s", _CATALOG_JSON_PATH, exc)
+            raw_items = []
+
+        if isinstance(raw_items, list):
+            for rec in raw_items:
+                if not isinstance(rec, dict):
+                    continue
+                name = str(rec.get("name") or "").strip()
+                norm_name = normalize_tr(name)
+                if not norm_name or norm_name in seen_norm:
+                    continue
+                seen_norm.add(norm_name)
+
+                raw_cat = str(rec.get("category") or "Genel").strip()
+                category = _CATEGORY_LABELS.get(raw_cat.lower(), raw_cat or "Genel")
+                brand = str(rec.get("brand") or "").strip()[:80]
+                barcode = str(rec.get("barcode") or "").strip()[:32]
+                is_est = 1 if rec.get("is_estimated") else 0
+                source = str(rec.get("source") or ("estimated_tr" if is_est else "openfoodfacts")).strip()[:40]
+                market_tag = str(rec.get("market_tag") or ("Dışarıda" if is_est else "Market")).strip()[:40]
+                serving_grams = float(rec.get("serving_grams") or 100.0)
+                if serving_grams <= 0 or serving_grams > 5000:
+                    serving_grams = 100.0
+                serving_label = str(rec.get("serving_label") or "").strip()[:80]
+                if not serving_label:
+                    serving_label = f"1 porsiyon ({int(round(serving_grams))}g)" if serving_grams != 100.0 else "100g"
+                unit_name = serving_label.split("(")[0].strip() or "porsiyon"
+                if unit_name.startswith("1 "):
+                    unit_name = unit_name[2:].strip() or "porsiyon"
+                unit_name = unit_name[:40]
+
+                cal = float(rec.get("kcal", rec.get("calories_per_100g", 0.0)) or 0.0)
+                pro = float(rec.get("protein", rec.get("protein_per_100g", 0.0)) or 0.0)
+                carb = float(rec.get("carbs", rec.get("carbs_per_100g", 0.0)) or 0.0)
+                fat = float(rec.get("fat", rec.get("fat_per_100g", 0.0)) or 0.0)
+                fiber = float(rec.get("fiber", rec.get("fiber_per_100g", 0.0)) or 0.0)
+                sodium = float(rec.get("sodium_mg", rec.get("sodium_mg_per_100g", 0.0)) or 0.0)
+                default_state = str(rec.get("default_state") or ("cooked" if is_est else "raw")).strip()
+                if default_state not in ("raw", "cooked"):
+                    default_state = "cooked" if is_est else "raw"
+
+                merged.append(
+                    (
+                        name[:200],
+                        brand,
+                        market_tag,
+                        category,
+                        0,  # is_favorite
+                        cal,
+                        pro,
+                        carb,
+                        fat,
+                        fiber,
+                        sodium,
+                        default_state,
+                        1.0,  # cooked_weight_ratio
+                        unit_name,
+                        serving_grams,
+                        barcode,
+                        serving_label,
+                        serving_grams,
+                        source,
+                        is_est,
+                    )
+                )
+
+    _MERGED_CACHE = (mtime, merged)
+    return merged
+
+
+def seed_foods(conn: Any) -> int:
+    """Fast idempotent bulk seeder for 505 core foods + 3,000+ foods_catalog_tr.json (250-row batches)."""
+    all_items = get_merged_seed_catalog()
+
+    # Fast startup check: if DB already has all seeded items, return immediately (<5ms)
+    existing_count = int(conn.execute("SELECT COUNT(*) FROM foods WHERE is_custom = 0").fetchone()[0])
+    if existing_count >= len(all_items):
+        return existing_count
+
+    # Fix legacy misnamed item if present from v1 DB
+    conn.execute(
+        """
+        UPDATE foods
+        SET name = 'Torku Banada Miniki (Kakaolu Fındık Kreması)',
+            calories_per_100g = 539, protein_per_100g = 6.2, carbs_per_100g = 57.5,
+            fat_per_100g = 31.0, fiber_per_100g = 3.2, sodium_mg_per_100g = 42,
+            unit_name = 'paket', unit_grams = 20,
+            search_norm = ?
+        WHERE name = 'Torku Banada Miniki / Sade Helva' AND is_custom = 0
+        """,
+        (normalize_tr("Torku Banada Miniki (Kakaolu Fındık Kreması) Torku A101 Tatlı & Atıştırmalık"),),
+    )
+
+    existing_norm = {
+        normalize_tr(row["name"])
+        for row in conn.execute("SELECT name FROM foods WHERE is_custom = 0").fetchall()
+    }
+    now = now_iso()
+    batch: list[tuple[Any, ...]] = []
+    for item in all_items:
+        (
+            name,
+            brand,
+            market_tag,
+            category,
+            is_fav,
+            cal,
+            pro,
+            carb,
+            fat,
+            fiber,
+            sodium,
+            default_state,
+            cooked_ratio,
+            unit_name,
+            unit_grams,
+            barcode,
+            serving_label,
+            serving_grams,
+            source,
+            is_estimated,
+        ) = item
+        norm_name = normalize_tr(name)
+        if norm_name in existing_norm:
+            continue
+        existing_norm.add(norm_name)
+        search_norm = normalize_tr(f"{name} {brand} {market_tag} {category} {barcode}")
         batch.append(
             (
                 name,
@@ -611,31 +778,38 @@ def seed_foods(conn: sqlite3.Connection) -> int:
                 market_tag,
                 category,
                 is_fav,
-                float(cal),
-                float(pro),
-                float(carb),
-                float(fat),
-                float(fiber),
-                float(sodium),
+                cal,
+                pro,
+                carb,
+                fat,
+                fiber,
+                sodium,
                 default_state,
-                float(cooked_ratio),
+                cooked_ratio,
                 unit_name,
-                float(unit_grams),
+                unit_grams,
+                barcode,
+                serving_label,
+                serving_grams,
+                source,
+                is_estimated,
                 search_norm,
                 now,
             )
         )
-    if batch:
-        conn.executemany(
-            """
-            INSERT INTO foods (
-                name, brand, market_tag, category, is_custom, is_favorite,
-                calories_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g,
-                fiber_per_100g, sodium_mg_per_100g,
-                default_state, cooked_weight_ratio, unit_name, unit_grams,
-                search_norm, created_at
-            ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            batch,
-        )
+
+    insert_sql = """
+        INSERT INTO foods (
+            name, brand, market_tag, category, is_custom, is_favorite,
+            calories_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g,
+            fiber_per_100g, sodium_mg_per_100g,
+            default_state, cooked_weight_ratio, unit_name, unit_grams,
+            barcode, serving_label, serving_grams, source, is_estimated,
+            search_norm, created_at
+        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """
+    chunk_size = 250
+    for i in range(0, len(batch), chunk_size):
+        conn.executemany(insert_sql, batch[i : i + chunk_size])
+
     return existing_count + len(batch)
