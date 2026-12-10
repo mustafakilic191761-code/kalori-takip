@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import logging
+import os
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -13,9 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import FRONTEND_DIST_DIR
-from app.db import close_db_pool, init_db
-
-logger = logging.getLogger(__name__)
+from app.db import close_db_pool, get_conn, init_db
 from app.routers import (
     admin,
     auth,
@@ -24,6 +24,7 @@ from app.routers import (
     coaches,
     foods,
     health,
+    notifications,
     nutrition,
     profile,
     supplements,
@@ -32,13 +33,42 @@ from app.routers import (
     workouts,
 )
 
+logger = logging.getLogger(__name__)
+
+
+def _run_reminder_dispatch_once() -> None:
+    from app.services.push_service import dispatch_due_reminders
+
+    with get_conn() as conn:
+        dispatch_due_reminders(conn)
+
+
+async def _reminder_scheduler_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(_run_reminder_dispatch_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Background reminder dispatcher iteration failed.")
+        await asyncio.sleep(60)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     init_db()
+    scheduler_task: asyncio.Task[None] | None = None
+    if os.environ.get("KALORI_DISABLE_SCHEDULER") != "1":
+        scheduler_task = asyncio.create_task(_reminder_scheduler_loop())
     try:
         yield
     finally:
+        if scheduler_task is not None:
+            scheduler_task.cancel()
+            try:
+                await scheduler_task
+            except asyncio.CancelledError:
+                pass
         close_db_pool()
 
 
@@ -80,6 +110,7 @@ app.include_router(workouts.router)
 app.include_router(coaches.router)
 app.include_router(chat_ai.router)
 app.include_router(supplements.router)
+app.include_router(notifications.router)
 app.include_router(backup.router)
 
 

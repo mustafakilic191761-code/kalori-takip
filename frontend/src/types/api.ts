@@ -785,3 +785,69 @@ export interface SupplementAiReviewResponse {
   fallback_reason?: string | null;
   adherence_7d_pct?: number | null;
 }
+
+// ---------- Web Push Notifications & Scheduled Reminders ----------
+export interface VapidPublicKeyResponse {
+  public_key: string;
+  enabled: boolean;
+}
+
+export interface PushSubscribeRequest {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent?: string;
+}
+
+export type ReminderType =
+  | 'supplement'
+  | 'summary_lockscreen'
+  | 'water_weight'
+  | 'meal'
+  | 'post_meal'
+  | 'custom'
+  | string;
+
+export interface UserReminder {
+  id: number;
+  reminder_type: ReminderType;
+  title: string;
+  body: string;
+  time_hhmm: string;
+  days_of_week?: string;
+  enabled: boolean;
+  one_shot_at?: string | null;
+  last_sent_date?: string | null;
+  created_at?: string;
+}
+
+export interface UserReminderCreateInput {
+  reminder_type: ReminderType;
+  title: string;
+  body?: string;
+  time_hhmm: string;
+  days_of_week?: string;
+  enabled?: boolean;
+}
+
+export interface UserReminderPatchInput {
+  reminder_type?: ReminderType;
+  title?: string;
+  body?: string;
+  time_hhmm?: string;
+  days_of_week?: string;
+  enabled?: boolean;
+}
+
+export interface PostMealReminderRequest {
+  delay_minutes: number;
+  title: string;
+  body: string;
+}
+
+export interface NotificationTestResponse {
+  sent: number;
+  failed: number;
+  subscriptions: number;
+  message?: string;
+}

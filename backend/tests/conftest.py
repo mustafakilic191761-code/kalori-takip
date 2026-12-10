@@ -39,6 +39,7 @@ def raw_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("KALORI_DB_PATH", str(db_file))
     monkeypatch.setenv("KALORI_DISABLE_RATE_LIMIT", "1")
+    monkeypatch.setenv("KALORI_DISABLE_SCHEDULER", "1")
 
     clear_rate_limits()
     init_db()

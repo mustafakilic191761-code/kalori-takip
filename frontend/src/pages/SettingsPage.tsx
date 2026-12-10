@@ -45,6 +45,7 @@ import { api, setAuthToken } from '../lib/api';
 import { ACTIVITY_LABELS, MEAL_PATTERN_LABELS, fmtNum } from '../lib/format';
 import { useModalBehavior } from '../lib/useModal';
 import { NumericInput } from '../components/NumericInput';
+import { NotificationsPwaPanel } from '../components/NotificationsPwaPanel';
 
 interface SettingsPageProps {
   user: AuthUser;
@@ -1166,6 +1167,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         </div>
       )}
+
+      {/* 0.5. NOTIFICATIONS, SCHEDULED REMINDERS & PWA INSTALL GUIDE */}
+      <NotificationsPwaPanel onToast={onToast} />
 
       {/* 1. AI SETTINGS: ADMIN SERVER CONFIG vs FRIEND PREFERENCES */}
       {isAdmin ? (

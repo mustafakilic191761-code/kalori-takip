@@ -538,3 +538,56 @@ class MealSupplementTriggerRequest(BaseModel):
     meal_carbs_g: float = Field(default=0.0, ge=0, le=1000)
     has_caffeine_or_dairy: bool = False
     meal_note: str = Field(default="", max_length=240)
+
+
+# ---------- 3.13 Web Push & Reminders (Paket 4) ----------
+ReminderType = Literal[
+    "supplement",
+    "meal",
+    "water",
+    "weight",
+    "summary_lockscreen",
+    "custom",
+]
+
+
+class PushSubscriptionKeys(BaseModel):
+    p256dh: str = Field(..., min_length=10, max_length=512)
+    auth: str = Field(..., min_length=6, max_length=256)
+
+
+class PushSubscribeRequest(BaseModel):
+    endpoint: str = Field(..., min_length=10, max_length=2000)
+    keys: PushSubscriptionKeys | None = None
+    p256dh: str | None = Field(default=None, max_length=512)
+    auth: str | None = Field(default=None, max_length=256)
+    user_agent: str = Field(default="", max_length=300)
+
+
+class PushUnsubscribeRequest(BaseModel):
+    endpoint: str = Field(..., min_length=5, max_length=2000)
+
+
+class UserReminderCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+    body: str = Field(..., min_length=1, max_length=400)
+    reminder_type: ReminderType = "custom"
+    schedule_time: str = Field(default="09:00", pattern=r"^\d{2}:\d{2}$")
+    days_mask: str = Field(default="1,2,3,4,5,6,7", max_length=32)
+    is_enabled: bool = True
+
+
+class UserReminderUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    body: str | None = Field(default=None, min_length=1, max_length=400)
+    reminder_type: ReminderType | None = None
+    schedule_time: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    days_mask: str | None = Field(default=None, max_length=32)
+    is_enabled: bool | None = None
+
+
+class PostMealReminderRequest(BaseModel):
+    delay_minutes: int = Field(default=15, ge=5, le=360)
+    title: str = Field(..., min_length=1, max_length=120)
+    body: str = Field(..., min_length=1, max_length=400)
+    reminder_type: ReminderType = "supplement"

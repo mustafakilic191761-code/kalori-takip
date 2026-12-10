@@ -49,6 +49,8 @@ _ID_PK_TABLES = {
     "supplement_catalog",
     "user_supplements",
     "supplement_logs",
+    "push_subscriptions",
+    "user_reminders",
     "lora_feedback",
 }
 
@@ -692,6 +694,32 @@ def _build_schema_statements(engine: str) -> list[str]:
             created_at TEXT NOT NULL DEFAULT ''
         )
         """,
+        f"""
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            endpoint TEXT NOT NULL UNIQUE,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            user_agent TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS user_reminders (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            reminder_type TEXT NOT NULL DEFAULT 'custom',
+            schedule_time TEXT NOT NULL DEFAULT '09:00',
+            days_mask TEXT NOT NULL DEFAULT '1,2,3,4,5,6,7',
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            last_sent_date TEXT NOT NULL DEFAULT '',
+            one_shot_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT ''
+        )
+        """,
         # Indexes
         "CREATE INDEX IF NOT EXISTS idx_foods_search_norm ON foods(search_norm)",
         "CREATE INDEX IF NOT EXISTS idx_foods_category ON foods(category)",
@@ -717,6 +745,8 @@ def _build_schema_statements(engine: str) -> list[str]:
         "CREATE INDEX IF NOT EXISTS idx_supplement_catalog_cat ON supplement_catalog(category)",
         "CREATE INDEX IF NOT EXISTS idx_user_supplements_user ON user_supplements(user_id)",
         "CREATE INDEX IF NOT EXISTS idx_supplement_logs_user_date ON supplement_logs(user_id, log_date)",
+        "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_user_reminders_user ON user_reminders(user_id)",
     ]
 
 

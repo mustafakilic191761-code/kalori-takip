@@ -29,18 +29,25 @@ import type {
   MealTemplate,
   MealTemplateItem,
   MealType,
+  NotificationTestResponse,
   NutritionDayResponse,
   NutritionEntry,
   NutritionEntryCreate,
   NutritionEntryPatch,
+  PostMealReminderRequest,
   Profile,
   ProfileUpdateInput,
+  PushSubscribeRequest,
   SupplementAiReviewResponse,
   SupplementCatalogItem,
   SupplementCatalogResponse,
+  UserReminder,
+  UserReminderCreateInput,
+  UserReminderPatchInput,
   UserSupplement,
   UserSupplementCreateInput,
   UserSupplementsResponse,
+  VapidPublicKeyResponse,
   WeightLog,
   WeightSummaryResponse,
   WhatIfApplyRequest,
@@ -530,6 +537,47 @@ export const api = {
   getSupplementAiReview: () =>
     request<SupplementAiReviewResponse>('/api/supplements/ai-review', {
       method: 'POST',
+    }),
+
+  // Web Push Notifications & Scheduled Reminders
+  getVapidPublicKey: () =>
+    request<VapidPublicKeyResponse>('/api/notifications/vapid-public-key'),
+  subscribePush: (body: PushSubscribeRequest) =>
+    request<{ ok: boolean }>('/api/notifications/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  unsubscribePush: (endpoint: string) =>
+    request<{ ok: boolean }>('/api/notifications/subscribe', {
+      method: 'DELETE',
+      body: JSON.stringify({ endpoint }),
+    }),
+  sendTestNotification: () =>
+    request<NotificationTestResponse>('/api/notifications/test', {
+      method: 'POST',
+    }),
+  getReminders: async () => {
+    const data = await request<unknown>('/api/notifications/reminders');
+    return unwrapArray<UserReminder>(data);
+  },
+  createReminder: (body: UserReminderCreateInput) =>
+    request<UserReminder>('/api/notifications/reminders', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateReminder: (id: number, body: UserReminderPatchInput) =>
+    request<UserReminder>(`/api/notifications/reminders/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteReminder: (id: number) =>
+    request<{ ok: boolean }>(`/api/notifications/reminders/${id}`, {
+      method: 'DELETE',
+    }),
+  schedulePostMealReminder: (body: PostMealReminderRequest) =>
+    request<UserReminder>('/api/notifications/schedule-post-meal', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 };
 

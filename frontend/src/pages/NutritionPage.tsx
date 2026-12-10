@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   BookmarkPlus,
   Check,
   Globe,
@@ -105,6 +106,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
   // Post-meal Supplement Reminder banner state
   const [mealReminders, setMealReminders] = useState<MealSupplementReminder[]>([]);
   const [markingReminderId, setMarkingReminderId] = useState<number | null>(null);
+  const [schedulingReminderId, setSchedulingReminderId] = useState<number | null>(null);
 
   const [templates, setTemplates] = useState<MealTemplate[]>([]);
   const [loadingTemplates, setLoadingTemplates] = useState(false);
@@ -306,6 +308,27 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
       onToast('error', err instanceof Error ? err.message : 'Takviye işaretlenemedi.');
     } finally {
       setMarkingReminderId(null);
+    }
+  };
+
+  const handleSchedulePostMealPush = async (rem: MealSupplementReminder) => {
+    const isDelay = rem.action === 'delay';
+    const delayMinutes = isDelay ? 120 : 15;
+    setSchedulingReminderId(rem.user_supplement_id);
+    try {
+      await api.schedulePostMealReminder({
+        delay_minutes: delayMinutes,
+        title: `${rem.name} Zamanı`,
+        body: rem.message || `${rem.name} takviyeni almayı unutma!`,
+      });
+      onToast(
+        'success',
+        `${rem.name} için ${isDelay ? '2 saat' : '15 dakika'} sonrasına bildirim kuruldu!`
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Bildirim planlanamadı.');
+    } finally {
+      setSchedulingReminderId(null);
     }
   };
 
@@ -556,19 +579,34 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                       </p>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    disabled={markingReminderId === rem.user_supplement_id}
-                    onClick={() => handleMarkMealReminderTaken(rem)}
-                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-extrabold text-[11px] shrink-0 flex items-center gap-1"
-                  >
-                    {markingReminderId === rem.user_supplement_id ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Check className="w-3 h-3" />
-                    )}
-                    Aldım ✓
-                  </button>
+                  <div className="flex flex-col gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={markingReminderId === rem.user_supplement_id}
+                      onClick={() => handleMarkMealReminderTaken(rem)}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-extrabold text-[11px] flex items-center justify-center gap-1"
+                    >
+                      {markingReminderId === rem.user_supplement_id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Check className="w-3 h-3" />
+                      )}
+                      Aldım ✓
+                    </button>
+                    <button
+                      type="button"
+                      disabled={schedulingReminderId === rem.user_supplement_id}
+                      onClick={() => handleSchedulePostMealPush(rem)}
+                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 border border-cyan-500/35 text-cyan-300 font-bold text-[10px] flex items-center justify-center gap-1 whitespace-nowrap"
+                    >
+                      {schedulingReminderId === rem.user_supplement_id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Bell className="w-3 h-3" />
+                      )}
+                      {isDelay ? '2 Saat Sonra Bildir' : '15 dk Sonra Bildir'}
+                    </button>
+                  </div>
                 </div>
               );
             })}
