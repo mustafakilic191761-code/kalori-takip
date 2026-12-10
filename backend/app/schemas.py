@@ -59,6 +59,22 @@ class AdminResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=6, max_length=128)
 
 
+class AdminQuickCreateUserRequest(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=80)
+    username: str | None = Field(default=None, max_length=32)
+    password: str | None = Field(default=None, max_length=128)
+    expires_hours: int = Field(default=168, ge=1, le=720)
+
+
+class AdminMagicLinkCreateRequest(BaseModel):
+    expires_hours: int = Field(default=168, ge=1, le=720)
+    max_uses: int = Field(default=5, ge=1, le=50)
+
+
+class AuthMagicLoginRequest(BaseModel):
+    token: str = Field(..., min_length=1, max_length=256)
+
+
 # ---------- 3.3 Health ----------
 class HealthResponse(BaseModel):
     status: str = "ok"

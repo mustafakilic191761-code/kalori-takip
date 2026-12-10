@@ -15,14 +15,17 @@ import {
   Link2,
   Loader2,
   Lock,
+  QrCode,
   Save,
   Settings,
   Share2,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Ticket,
   Trash2,
   Upload,
+  UserPlus,
   Users,
   Wifi,
   X,
@@ -124,6 +127,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [resettingPassword, setResettingPassword] = useState(false);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<number | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<number | null>(null);
+  const [quickFriendName, setQuickFriendName] = useState('');
+  const [creatingQuickUser, setCreatingQuickUser] = useState(false);
+  const [magicLoadingUserId, setMagicLoadingUserId] = useState<number | null>(null);
+  const [activeMagicShare, setActiveMagicShare] = useState<{
+    display_name: string;
+    username: string;
+    magic_url: string;
+    expires_at: string;
+    temp_password?: string | null;
+    qr_data_url: string | null;
+  } | null>(null);
 
   useModalBehavior(Boolean(resetTarget), () => {
     setResetTarget(null);
@@ -421,6 +435,118 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
+  const openMagicShareCard = useCallback(
+    async (info: {
+      display_name: string;
+      username: string;
+      magic_path: string;
+      expires_at: string;
+      temp_password?: string | null;
+    }) => {
+      const cleanPath = info.magic_path.startsWith('/') ? info.magic_path : `/${info.magic_path}`;
+      const magicUrl = `${shareBaseOrigin}${cleanPath}`;
+      let qrDataUrl: string | null = null;
+      try {
+        const QRCode = (await import('qrcode')).default;
+        qrDataUrl = await QRCode.toDataURL(magicUrl, {
+          width: 220,
+          margin: 2,
+          color: { dark: '#09090b', light: '#ffffff' },
+        });
+      } catch {
+        qrDataUrl = null;
+      }
+      setActiveMagicShare({
+        display_name: info.display_name,
+        username: info.username,
+        magic_url: magicUrl,
+        expires_at: info.expires_at,
+        temp_password: info.temp_password ?? null,
+        qr_data_url: qrDataUrl,
+      });
+      return magicUrl;
+    },
+    [shareBaseOrigin]
+  );
+
+  const handleQuickCreateFriend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = quickFriendName.trim();
+    if (trimmed.length < 2) {
+      onToast('error', 'Arkadaşının adını en az 2 karakter olarak yaz.');
+      return;
+    }
+    setCreatingQuickUser(true);
+    try {
+      const res = await api.adminQuickCreateUser({ display_name: trimmed });
+      const magicUrl = await openMagicShareCard({
+        display_name: res.user.display_name,
+        username: res.user.username,
+        magic_path: res.magic_path,
+        expires_at: res.expires_at,
+        temp_password: res.temp_password,
+      });
+      setQuickFriendName('');
+      const copied = await copyTextToClipboard(magicUrl);
+      onToast(
+        'success',
+        copied
+          ? `${res.user.display_name} (@${res.user.username}) hesabı açıldı ve giriş linki kopyalandı!`
+          : `${res.user.display_name} (@${res.user.username}) hesabı açıldı! QR veya linki paylaşabilirsin.`
+      );
+      await loadAdminOverview();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Hızlı hesap açılamadı.');
+    } finally {
+      setCreatingQuickUser(false);
+    }
+  };
+
+  const handleGenerateUserMagicLink = async (target: AdminUserStats) => {
+    setMagicLoadingUserId(target.id);
+    try {
+      const res = await api.adminCreateUserMagicLink(target.id);
+      const magicUrl = await openMagicShareCard({
+        display_name: res.display_name,
+        username: res.username,
+        magic_path: res.magic_path,
+        expires_at: res.expires_at,
+      });
+      const copied = await copyTextToClipboard(magicUrl);
+      onToast(
+        'success',
+        copied
+          ? `${res.display_name} için taze giriş linki üretildi ve panoya kopyalandı!`
+          : `${res.display_name} için taze giriş linki ve QR kod hazır!`
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Giriş linki üretilemedi.');
+    } finally {
+      setMagicLoadingUserId(null);
+    }
+  };
+
+  const handleCopyMagicLink = async () => {
+    if (!activeMagicShare) return;
+    const ok = await copyTextToClipboard(activeMagicShare.magic_url);
+    if (ok) {
+      onToast('success', `${activeMagicShare.display_name} giriş linki kopyalandı!`);
+    } else {
+      onToast('error', 'Panoya kopyalanamadı.');
+    }
+  };
+
+  const handleCopyMagicWhatsApp = async () => {
+    if (!activeMagicShare) return;
+    const text = `Selam ${activeMagicShare.display_name}! Kalori Takip hesabın hazır 💪\nŞifre girmeden bu linke dokunup tek tıkla girebilirsin (iPhone Safari'den "Ana Ekrana Ekle" yapmayı unutma):\n${activeMagicShare.magic_url}`;
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      onToast('success', `${activeMagicShare.display_name} için WhatsApp mesajı kopyalandı!`);
+    } else {
+      onToast('error', 'Panoya kopyalanamadı.');
+    }
+  };
+
   // AI Provider Switch & Save
   const handleSwitchProvider = (nextProvider: string) => {
     setTestResult(null);
@@ -691,6 +817,126 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             {loadingAdmin && <Loader2 className="w-4 h-4 animate-spin text-amber-400" />}
           </div>
 
+          {/* Quick Add Friend — 1-Tap Magic Login Link & Local QR */}
+          <div className="rounded-2xl bg-gradient-to-br from-cyan-500/12 via-zinc-950/95 to-emerald-500/10 border border-cyan-500/35 p-4 space-y-3.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" /> Tek Tıkla Arkadaş Ekle (Şifresiz Giriş Linki & QR)
+                </span>
+                <p className="text-xs text-zinc-400">
+                  Sadece adını yaz; hesabı otomatik açılsın, şifresiz giriş linki ve telefon kamerasıyla
+                  taranabilir QR kodu anında üretilsin.
+                </p>
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleQuickCreateFriend}
+              className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center"
+            >
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={quickFriendName}
+                onChange={(e) => setQuickFriendName(e.target.value)}
+                placeholder="Arkadaşının adı (Örn: Zeynep, Emre, Can)"
+                className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-cyan-400"
+              />
+              <button
+                type="submit"
+                disabled={creatingQuickUser || quickFriendName.trim().length < 2}
+                className="px-4 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-zinc-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 shrink-0 transition-all active:scale-95"
+              >
+                {creatingQuickUser ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <UserPlus className="w-4 h-4" />
+                )}
+                {creatingQuickUser ? 'Oluşturuluyor...' : 'Hesap Aç & Link Üret'}
+              </button>
+            </form>
+
+            {activeMagicShare && (
+              <div className="rounded-2xl bg-zinc-950/90 border border-cyan-500/40 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-extrabold text-zinc-50">
+                        {activeMagicShare.display_name}
+                      </span>
+                      <span className="text-xs font-mono text-cyan-300">
+                        @{activeMagicShare.username}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-bold text-emerald-300">
+                        7 Gün / 5 Kullanım
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      Geçerlilik: {formatShortTimestamp(activeMagicShare.expires_at)} • Şifre girmeden
+                      tek dokunuşla giriş yapar.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveMagicShare(null)}
+                    className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200"
+                    title="Kapat"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-4 items-center sm:items-start">
+                  {activeMagicShare.qr_data_url && (
+                    <div className="shrink-0 p-2 rounded-2xl bg-white shadow-lg shadow-black/40">
+                      <img
+                        src={activeMagicShare.qr_data_url}
+                        alt={`${activeMagicShare.display_name} giriş QR kodu`}
+                        className="w-40 h-40 sm:w-36 sm:h-36 block"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex-1 min-w-0 w-full space-y-2.5">
+                    <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3 py-2 text-[11px] font-mono text-cyan-200 break-all select-all">
+                      {activeMagicShare.magic_url}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyMagicLink}
+                        className="px-3.5 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-zinc-950 font-extrabold text-xs flex items-center gap-1.5 transition-all active:scale-95"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Linki Kopyala
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyMagicWhatsApp}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs flex items-center gap-1.5 transition-all active:scale-95"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        WhatsApp Mesajı Kopyala
+                      </button>
+                    </div>
+
+                    {activeMagicShare.temp_password && (
+                      <p className="text-[11px] text-zinc-500">
+                        Yedek geçici şifre:{' '}
+                        <span className="font-mono text-zinc-300 select-all">
+                          {activeMagicShare.temp_password}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* WhatsApp Invite Share Hero Box */}
           <div className="rounded-2xl bg-gradient-to-br from-emerald-500/12 via-zinc-950/90 to-amber-500/10 border border-emerald-500/30 p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -836,7 +1082,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           </td>
                           <td className="px-3 py-2.5 text-right whitespace-nowrap">
                             {isSelf ? (
-                              <span className="text-[11px] text-zinc-500">Sen</span>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={magicLoadingUserId === u.id}
+                                  onClick={() => handleGenerateUserMagicLink(u)}
+                                  className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 font-semibold text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
+                                  title="Tek tıkla giriş linki ve QR üret"
+                                >
+                                  {magicLoadingUserId === u.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <QrCode className="w-3 h-3" />
+                                  )}
+                                  Giriş Linki
+                                </button>
+                                <span className="text-[11px] text-zinc-500">Sen</span>
+                              </div>
                             ) : confirmingDelete ? (
                               <div className="inline-flex items-center gap-1">
                                 <button
@@ -859,11 +1121,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
+                                  disabled={magicLoadingUserId === u.id}
+                                  onClick={() => handleGenerateUserMagicLink(u)}
+                                  className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 font-semibold text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
+                                  title="Tek tıkla giriş linki ve QR üret"
+                                >
+                                  {magicLoadingUserId === u.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <QrCode className="w-3 h-3" />
+                                  )}
+                                  Giriş Linki
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     setResetTarget(u);
                                     setResetNewPassword('');
                                   }}
-                                  className="px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-cyan-300 font-semibold text-[11px]"
+                                  className="px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-semibold text-[11px]"
                                 >
                                   Şifre Sıfırla
                                 </button>

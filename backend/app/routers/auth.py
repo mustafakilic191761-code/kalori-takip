@@ -10,6 +10,7 @@ from app.db import get_conn
 from app.schemas import (
     AuthChangePasswordRequest,
     AuthLoginRequest,
+    AuthMagicLoginRequest,
     AuthRegisterRequest,
     AuthSetupAdminRequest,
 )
@@ -19,6 +20,7 @@ from app.services.auth_service import (
     get_auth_status,
     get_current_user,
     login_user,
+    login_with_magic_token,
     register_user,
     setup_admin,
 )
@@ -69,6 +71,13 @@ def auth_login(payload: AuthLoginRequest, request: Request) -> dict[str, Any]:
     check_auth_rate_limit(_client_ip(request), "login")
     with get_conn() as conn:
         return login_user(conn, username=payload.username, password=payload.password)
+
+
+@router.post("/magic-login")
+def auth_magic_login(payload: AuthMagicLoginRequest, request: Request) -> dict[str, Any]:
+    check_auth_rate_limit(_client_ip(request), "magic-login")
+    with get_conn() as conn:
+        return login_with_magic_token(conn, token=payload.token)
 
 
 @router.get("/me")

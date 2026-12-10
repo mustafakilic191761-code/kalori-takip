@@ -1,5 +1,8 @@
 import type {
+  AdminMagicLinkResponse,
   AdminOverviewResponse,
+  AdminQuickCreateUserRequest,
+  AdminQuickCreateUserResponse,
   AdminSettingsResponse,
   AiMemoryItem,
   AiSettings,
@@ -202,6 +205,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  magicLogin: (token: string) =>
+    request<AuthTokenResponse>('/api/auth/magic-login', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
   getMe: () => request<AuthUser>('/api/auth/me'),
   changePassword: (current_password: string, new_password: string) =>
     request<{ ok: boolean; token?: string }>('/api/auth/change-password', {
@@ -215,6 +223,15 @@ export const api = {
     request<AdminSettingsResponse>('/api/admin/settings', {
       method: 'PUT',
       body: JSON.stringify(body),
+    }),
+  adminQuickCreateUser: (body: AdminQuickCreateUserRequest) =>
+    request<AdminQuickCreateUserResponse>('/api/admin/users/quick-create', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  adminCreateUserMagicLink: (userId: number) =>
+    request<AdminMagicLinkResponse>(`/api/admin/users/${userId}/magic-link`, {
+      method: 'POST',
     }),
   deleteAdminUser: (userId: number) =>
     request<{ ok: boolean }>(`/api/admin/users/${userId}`, { method: 'DELETE' }),

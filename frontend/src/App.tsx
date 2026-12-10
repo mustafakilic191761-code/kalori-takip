@@ -19,6 +19,7 @@ import {
   clearAuthToken,
   getAuthToken,
   getTodayStr,
+  setAuthToken,
   setUnauthorizedListener,
 } from './lib/api';
 import type { AuthStatusResponse, AuthUser, HealthResponse, MealType, Profile } from './types/api';
@@ -198,7 +199,8 @@ export function App() {
       setBootstrapMsg('Kalori Takip hazırlanıyor...');
     }
 
-    const MAX_RETRIES = 3;
+    const MAX_RETRIES = 10;
+    const RETRY_DELAY_MS = 3500;
     const isTransientErr = (err: unknown) => {
       if (err instanceof ApiError) {
         return err.status >= 500 || err.status === 408 || err.status === 429;
@@ -206,12 +208,35 @@ export function App() {
       return true; // TypeError / Failed to fetch / network wakeup
     };
 
+    const readMagicTokenFromUrl = (): string => {
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        return (sp.get('giris') || sp.get('magic') || '').trim();
+      } catch {
+        return '';
+      }
+    };
+
+    const cleanMagicTokenFromUrl = (): void => {
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('giris') || url.searchParams.has('magic')) {
+          url.searchParams.delete('giris');
+          url.searchParams.delete('magic');
+          const clean = `${url.pathname}${url.search}${url.hash}`;
+          window.history.replaceState({}, '', clean || '/');
+        }
+      } catch {
+        // ignore
+      }
+    };
+
     try {
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         if (!alive()) return;
         if (attempt > 0) {
           setBootstrapMsg(`Sunucu uyanıyor, bağlanılıyor... (${attempt}/${MAX_RETRIES})`);
-          await new Promise((r) => setTimeout(r, 3000));
+          await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
           if (!alive()) return;
         }
 
@@ -223,6 +248,37 @@ export function App() {
           if (!alive()) return;
           setAuthStatus(statusRes);
           if (healthRes) setHealth(healthRes);
+
+          // 1) Tek tıkla şifresiz giriş linki (?giris=<token> veya ?magic=<token>)
+          const magicToken = readMagicTokenFromUrl();
+          if (magicToken && !statusRes.needs_admin_setup) {
+            setBootstrapMsg('Tek tıkla giriş yapılıyor...');
+            try {
+              const magicRes = await api.magicLogin(magicToken);
+              if (!alive()) return;
+              setAuthToken(magicRes.token);
+              cleanMagicTokenFromUrl();
+              setOnboardingDismissed(false);
+              setUser(magicRes.user);
+              setBootstrapError(null);
+              setAuthReady(true);
+              pushToast('success', `Hoş geldin, ${magicRes.user.display_name}!`);
+              return;
+            } catch (magicErr) {
+              if (isTransientErr(magicErr) && attempt < MAX_RETRIES) {
+                continue;
+              }
+              cleanMagicTokenFromUrl();
+              if (alive()) {
+                const msg =
+                  magicErr instanceof Error && magicErr.message
+                    ? magicErr.message
+                    : 'Giriş linki geçersiz veya süresi dolmuş. Lütfen yeni link iste.';
+                pushToast('error', msg);
+              }
+              // Fall through to normal token check / AuthPage
+            }
+          }
 
           const token = getAuthToken();
           if (token && !statusRes.needs_admin_setup) {
@@ -269,7 +325,7 @@ export function App() {
     } finally {
       bootstrappingRef.current = false;
     }
-  }, []);
+  }, [pushToast]);
 
   useEffect(() => {
     const activeRef = { current: true };

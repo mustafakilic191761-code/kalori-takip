@@ -45,6 +45,7 @@ _ID_PK_TABLES = {
     "chat_messages",
     "ai_memory",
     "ai_usage_logs",
+    "user_magic_links",
     "lora_feedback",
 }
 
@@ -629,6 +630,18 @@ def _build_schema_statements(engine: str) -> list[str]:
             created_at TEXT NOT NULL DEFAULT ''
         )
         """,
+        f"""
+        CREATE TABLE IF NOT EXISTS user_magic_links (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL UNIQUE,
+            expires_at TEXT NOT NULL,
+            use_count INTEGER NOT NULL DEFAULT 0,
+            max_uses INTEGER NOT NULL DEFAULT 5,
+            last_used_at TEXT NULL,
+            created_at TEXT NOT NULL DEFAULT ''
+        )
+        """,
         # Indexes
         "CREATE INDEX IF NOT EXISTS idx_foods_search_norm ON foods(search_norm)",
         "CREATE INDEX IF NOT EXISTS idx_foods_category ON foods(category)",
@@ -649,6 +662,8 @@ def _build_schema_statements(engine: str) -> list[str]:
         "CREATE INDEX IF NOT EXISTS idx_chat_messages_sid ON chat_messages(session_id)",
         "CREATE INDEX IF NOT EXISTS idx_ai_memory_user ON ai_memory(user_id)",
         "CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_user_created ON ai_usage_logs(user_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_user_magic_links_token_hash ON user_magic_links(token_hash)",
+        "CREATE INDEX IF NOT EXISTS idx_user_magic_links_user ON user_magic_links(user_id)",
     ]
 
 

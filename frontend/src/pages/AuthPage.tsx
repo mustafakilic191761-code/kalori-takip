@@ -43,6 +43,35 @@ function cleanInviteFromUrl(): void {
   }
 }
 
+const TR_CHAR_MAP: Record<string, string> = {
+  ç: 'c',
+  Ç: 'c',
+  ğ: 'g',
+  Ğ: 'g',
+  ı: 'i',
+  I: 'i',
+  İ: 'i',
+  ö: 'o',
+  Ö: 'o',
+  ş: 's',
+  Ş: 's',
+  ü: 'u',
+  Ü: 'u',
+};
+
+function slugifyTurkishUsername(input: string): string {
+  const mapped = input
+    .split('')
+    .map((ch) => TR_CHAR_MAP[ch] ?? ch)
+    .join('')
+    .toLowerCase();
+  return mapped
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24);
+}
+
 export const AuthPage: React.FC<AuthPageProps> = ({ authStatus, onAuthenticated }) => {
   const urlInvite = useMemo(() => readInviteFromUrl(), []);
   const isAdminSetup = Boolean(authStatus.needs_admin_setup);
@@ -72,6 +101,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ authStatus, onAuthenticated 
   // Register state
   const [regDisplayName, setRegDisplayName] = useState('');
   const [regUsername, setRegUsername] = useState('');
+  const [regUsernameTouched, setRegUsernameTouched] = useState(false);
   const [regPassword, setRegPassword] = useState('');
   const [regInviteCode, setRegInviteCode] = useState(urlInvite || '');
 
@@ -460,7 +490,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ authStatus, onAuthenticated 
                         type="text"
                         required
                         value={regDisplayName}
-                        onChange={(e) => setRegDisplayName(e.target.value)}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setRegDisplayName(next);
+                          if (!regUsernameTouched) {
+                            setRegUsername(slugifyTurkishUsername(next));
+                          }
+                        }}
                         placeholder="Örn: Zeynep, Emre"
                         className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
                       />
@@ -476,7 +512,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ authStatus, onAuthenticated 
                         autoCorrect="off"
                         spellCheck={false}
                         value={regUsername}
-                        onChange={(e) => setRegUsername(e.target.value)}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setRegUsername(next);
+                          setRegUsernameTouched(next.trim().length > 0);
+                        }}
                         placeholder="Örn: elif, ahmet_99"
                         className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
                       />

@@ -62,6 +62,30 @@ export interface AdminSettingsResponse {
   daily_ai_limit: number;
 }
 
+export interface AdminQuickCreateUserRequest {
+  display_name: string;
+  username?: string;
+  password?: string;
+  expires_hours?: number;
+}
+
+export interface AdminQuickCreateUserResponse {
+  user: AuthUser;
+  temp_password: string | null;
+  magic_token: string;
+  magic_path: string;
+  expires_at: string;
+}
+
+export interface AdminMagicLinkResponse {
+  user_id: number;
+  username: string;
+  display_name: string;
+  magic_token: string;
+  magic_path: string;
+  expires_at: string;
+}
+
 export interface Profile {
   id: number;
   name: string;

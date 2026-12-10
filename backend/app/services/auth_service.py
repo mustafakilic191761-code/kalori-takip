@@ -12,7 +12,7 @@ import secrets
 import threading
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
@@ -683,6 +683,7 @@ def delete_user_by_admin(conn: DBConnection, admin_id: int, target_user_id: int)
         raise HTTPException(status_code=404, detail=f"Kullanıcı bulunamadı (id={target_user_id}).")
     # Explicit cleanup guarantees zero orphaned rows on both fresh AND v1-migrated SQLite DBs
     for tbl in (
+        "user_magic_links",
         "ai_usage_logs",
         "nutrition_entries",
         "meal_templates",
@@ -714,3 +715,209 @@ def reset_user_password_by_admin(
         (hash_password(new_password), target_user_id),
     )
     return {"ok": True}
+
+
+_TR_USERNAME_MAP = str.maketrans(
+    {
+        "ç": "c",
+        "Ç": "c",
+        "ğ": "g",
+        "Ğ": "g",
+        "ı": "i",
+        "I": "i",
+        "İ": "i",
+        "ö": "o",
+        "Ö": "o",
+        "ş": "s",
+        "Ş": "s",
+        "ü": "u",
+        "Ü": "u",
+    }
+)
+
+
+def _slugify_turkish_username(display_name: str) -> str:
+    """Convert Turkish display name into a clean ASCII username base (min 3 chars)."""
+    s = (display_name or "").strip().translate(_TR_USERNAME_MAP).lower().replace("\u0307", "")
+    s = re.sub(r"[^a-z0-9_.-]+", "_", s)
+    s = re.sub(r"_+", "_", s).strip("_.-")
+    s = s[:24]
+    if len(s) < 3:
+        s = (s + "_user") if s else "arkadas"
+        if len(s) < 3:
+            s = "arkadas"
+    return s
+
+
+def _generate_unique_username(
+    conn: DBConnection, display_name: str, explicit_username: str | None = None
+) -> str:
+    if explicit_username and explicit_username.strip():
+        clean_u = _normalize_username(explicit_username)
+        if conn.execute("SELECT id FROM users WHERE username = ?", (clean_u,)).fetchone() is not None:
+            raise HTTPException(status_code=409, detail="Bu kullanıcı adı zaten alınmış.")
+        return clean_u
+
+    base = _slugify_turkish_username(display_name)
+    if conn.execute("SELECT id FROM users WHERE username = ?", (base,)).fetchone() is None:
+        return base
+
+    for suffix in range(2, 1000):
+        candidate = f"{base[:26]}_{suffix}"
+        if conn.execute("SELECT id FROM users WHERE username = ?", (candidate,)).fetchone() is None:
+            return candidate
+    raise HTTPException(status_code=409, detail="Benzersiz kullanıcı adı üretilemedi.")
+
+
+def _create_magic_link_record(
+    conn: DBConnection,
+    user_id: int,
+    expires_hours: int = 168,
+    max_uses: int = 5,
+) -> tuple[str, str]:
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    expires_at = (now_dt + timedelta(hours=expires_hours)).isoformat()
+    created_at = now_dt.isoformat()
+    conn.execute(
+        """
+        INSERT INTO user_magic_links (user_id, token_hash, expires_at, use_count, max_uses, last_used_at, created_at)
+        VALUES (?, ?, ?, 0, ?, NULL, ?)
+        """,
+        (user_id, token_hash, expires_at, max_uses, created_at),
+    )
+    return raw_token, expires_at
+
+
+def quick_create_user_by_admin(
+    conn: DBConnection,
+    display_name: str,
+    username: str | None = None,
+    password: str | None = None,
+    expires_hours: int = 168,
+) -> dict[str, Any]:
+    clean_name = (display_name or "").strip()[:80]
+    if not clean_name:
+        raise HTTPException(status_code=422, detail="Görünen ad boş olamaz.")
+
+    clean_u = _generate_unique_username(conn, clean_name, username)
+
+    if password and password.strip():
+        _validate_password(password)
+        raw_pw = password
+        temp_password: str | None = None
+    else:
+        raw_pw = secrets.token_urlsafe(9)
+        temp_password = raw_pw
+
+    now = now_iso()
+    pw_hash = hash_password(raw_pw)
+    cur = conn.execute(
+        """
+        INSERT INTO users (username, display_name, password_hash, is_admin, created_at, last_login_at)
+        VALUES (?, ?, ?, 0, ?, '')
+        """,
+        (clean_u, clean_name, pw_hash, now),
+    )
+    uid = int(cur.lastrowid)
+    _create_default_profile_and_prefs(conn, uid, clean_name)
+
+    magic_token, expires_at = _create_magic_link_record(
+        conn, user_id=uid, expires_hours=expires_hours, max_uses=5
+    )
+    user_row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
+    return {
+        "user": format_public_user(conn, user_row),
+        "temp_password": temp_password,
+        "magic_token": magic_token,
+        "magic_path": f"/?giris={magic_token}",
+        "expires_at": expires_at,
+    }
+
+
+def create_magic_link_for_user_by_admin(
+    conn: DBConnection,
+    target_user_id: int,
+    expires_hours: int = 168,
+    max_uses: int = 5,
+) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM users WHERE id = ?", (target_user_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Kullanıcı bulunamadı (id={target_user_id}).")
+    if not row["password_hash"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Bu hesap henüz aktifleştirilmediği için giriş linki üretilemez.",
+        )
+
+    magic_token, expires_at = _create_magic_link_record(
+        conn, user_id=int(row["id"]), expires_hours=expires_hours, max_uses=max_uses
+    )
+    return {
+        "user_id": int(row["id"]),
+        "username": str(row["username"]),
+        "display_name": str(row["display_name"]),
+        "magic_token": magic_token,
+        "magic_path": f"/?giris={magic_token}",
+        "expires_at": expires_at,
+    }
+
+
+def login_with_magic_token(conn: DBConnection, token: str) -> dict[str, Any]:
+    raw = (token or "").strip()
+    if len(raw) < 10:
+        raise HTTPException(status_code=401, detail="Giriş linki geçersiz.")
+
+    token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    link_row = conn.execute(
+        "SELECT * FROM user_magic_links WHERE token_hash = ?",
+        (token_hash,),
+    ).fetchone()
+    if link_row is None:
+        raise HTTPException(status_code=401, detail="Giriş linki geçersiz veya süresi dolmuş.")
+
+    now_dt = datetime.now(timezone.utc)
+    try:
+        exp_dt = datetime.fromisoformat(str(link_row["expires_at"]))
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="Giriş linki geçersiz.") from exc
+
+    if exp_dt <= now_dt:
+        raise HTTPException(
+            status_code=401,
+            detail="Bu giriş linkinin süresi dolmuş. Lütfen yöneticiden yeni link isteyin.",
+        )
+
+    if int(link_row["use_count"]) >= int(link_row["max_uses"]):
+        raise HTTPException(
+            status_code=401,
+            detail="Bu giriş linki maksimum kullanım sayısına ulaştı. Lütfen yeni link isteyin.",
+        )
+
+    uid = int(link_row["user_id"])
+    user_row_db = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    if user_row_db is None or not user_row_db["password_hash"]:
+        raise HTTPException(status_code=401, detail="Kullanıcı hesabı bulunamadı veya geçersiz.")
+
+    now_str = now_iso()
+    upd = conn.execute(
+        """
+        UPDATE user_magic_links
+        SET use_count = use_count + 1, last_used_at = ?
+        WHERE id = ? AND use_count < max_uses
+        """,
+        (now_str, int(link_row["id"])),
+    )
+    if upd.rowcount == 0:
+        raise HTTPException(
+            status_code=401,
+            detail="Bu giriş linki maksimum kullanım sayısına ulaştı. Lütfen yeni link isteyin.",
+        )
+
+    conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now_str, uid))
+    user_row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
+    access_token = create_access_token(conn, user_row)
+    return {"token": access_token, "user": format_public_user(conn, user_row)}
