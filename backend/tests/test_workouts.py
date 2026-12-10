@@ -163,3 +163,82 @@ def test_exercises_workouts_comparisons_and_pre_workout_fuel(
     assert upd.json()["title"] == "Push A Güncel"
 
     assert client.delete(f"/api/workouts/{w_today['id']}").status_code == 200
+
+
+def test_update_workout_add_exercises_sets_cardio_and_isolation(raw_client: TestClient) -> None:
+    adm = raw_client.post(
+        "/api/auth/setup-admin",
+        json={"username": "mustafa", "display_name": "Mustafa", "password": "AdminPass123!", "invite_code": "KALORI2026"},
+    ).json()
+    friend = raw_client.post(
+        "/api/auth/register",
+        json={"username": "elif", "display_name": "Elif", "password": "FriendPass123!", "invite_code": "KALORI2026"},
+    ).json()
+    hdr_a = {"Authorization": f"Bearer {adm['token']}"}
+    hdr_b = {"Authorization": f"Bearer {friend['token']}"}
+
+    ex_list = raw_client.get("/api/exercises", headers=hdr_a).json()
+    ex1 = ex_list[0]["id"]
+    ex2 = ex_list[1]["id"]
+
+    # Create initial workout with 1 exercise & 1 set
+    created = raw_client.post(
+        "/api/workouts",
+        headers=hdr_a,
+        json={
+            "date": "2026-07-10",
+            "start_time": "18:00",
+            "title": "Push Günü",
+            "duration_min": 45,
+            "energy_score": 4,
+            "sets": [
+                {"exercise_id": ex1, "set_number": 1, "weight_kg": 80.0, "reps": 8, "rpe": 8.0, "is_warmup": False},
+            ],
+            "cardio": [],
+        },
+    ).json()
+    wid = created["id"]
+    assert len(created["sets"]) == 1
+    assert len(created["cardio"]) == 0
+
+    # Update workout via PUT: preserve existing set + append a 2nd set, a 2nd exercise, and cardio
+    upd = raw_client.put(
+        f"/api/workouts/{wid}",
+        headers=hdr_a,
+        json={
+            "date": "2026-07-10",
+            "start_time": "18:00",
+            "title": "Push Günü (+Ek Hareket)",
+            "duration_min": 65,
+            "energy_score": 4,
+            "notes": "Sonradan hareket eklendi",
+            "sets": [
+                {"exercise_id": ex1, "set_number": 1, "weight_kg": 80.0, "reps": 8, "rpe": 8.0, "is_warmup": False},
+                {"exercise_id": ex1, "set_number": 2, "weight_kg": 82.5, "reps": 6, "rpe": 9.0, "is_warmup": False},
+                {"exercise_id": ex2, "set_number": 1, "weight_kg": 25.0, "reps": 12, "rpe": 8.5, "is_warmup": False},
+            ],
+            "cardio": [
+                {"cardio_type": "Eğimli Yürüyüş", "duration_min": 20, "fasted": False, "kcal_est": 180},
+            ],
+        },
+    )
+    assert upd.status_code == 200
+    body = upd.json()
+    assert body["title"] == "Push Günü (+Ek Hareket)"
+    assert len(body["sets"]) == 3
+    assert body["sets"][0]["weight_kg"] == 80.0 and body["sets"][0]["reps"] == 8
+    assert body["sets"][1]["weight_kg"] == 82.5 and body["sets"][2]["exercise_id"] == ex2
+    assert len(body["cardio"]) == 1 and body["cardio"][0]["duration_min"] == 20
+
+    # Re-fetch detail to confirm DB persistence
+    fetched = raw_client.get(f"/api/workouts/{wid}", headers=hdr_a).json()
+    assert len(fetched["sets"]) == 3
+    assert len(fetched["cardio"]) == 1
+
+    # Cross-user PUT on User A's workout MUST return 404!
+    cross = raw_client.put(
+        f"/api/workouts/{wid}",
+        headers=hdr_b,
+        json={"date": "2026-07-10", "title": "Hack", "sets": [], "cardio": []},
+    )
+    assert cross.status_code == 404

@@ -9,6 +9,7 @@ import {
   Dumbbell,
   Flame,
   Loader2,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -120,7 +121,8 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
   const [exerciseHistory, setExerciseHistory] = useState<ExerciseHistoryResponse | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
-  // New Workout Builder Form
+  // New / Edit Workout Builder Form
+  const [editingWorkoutId, setEditingWorkoutId] = useState<number | null>(null);
   const [wDate, setWDate] = useState(selectedDate || getTodayStr());
   const [startTime, setStartTime] = useState(getCurrentTimeStr());
   const [title, setTitle] = useState('Push A');
@@ -330,6 +332,70 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
     ]);
   };
 
+  const resetWorkoutForm = () => {
+    setEditingWorkoutId(null);
+    setWDate(selectedDate || getTodayStr());
+    setStartTime(getCurrentTimeStr());
+    setTitle('Push A');
+    setDurationMin(65);
+    setEnergyScore(4);
+    setSleepHours('7.5');
+    setNotes('');
+    setBlocks([]);
+    setCardioRows([]);
+  };
+
+  const startEditWorkout = (d: WorkoutDetail) => {
+    setWDate(d.date || selectedDate || getTodayStr());
+    setStartTime(d.start_time || getCurrentTimeStr());
+    setTitle(d.title || 'Antrenman');
+    setDurationMin(d.duration_min || 60);
+    setEnergyScore(d.energy_score || 4);
+    setSleepHours(d.sleep_hours !== null && d.sleep_hours !== undefined ? String(d.sleep_hours) : '');
+    setNotes(d.notes || '');
+
+    // Group existing sets by exercise_id while preserving order
+    const grouped = new Map<number, DraftExerciseBlock>();
+    for (const s of d.sets || []) {
+      const exObj: Exercise =
+        exercises.find((ex) => ex.id === s.exercise_id) || {
+          id: s.exercise_id,
+          name: s.exercise_name || 'Hareket',
+          muscle_group: 'Diğer',
+          equipment: '',
+        };
+      const draftSet = {
+        weight_kg: String(s.weight_kg ?? 0),
+        reps: String(s.reps ?? 1),
+        rpe: s.rpe !== null && s.rpe !== undefined ? String(s.rpe) : '',
+        is_warmup: Boolean(s.is_warmup),
+        notes: s.notes || '',
+      };
+      const existing = grouped.get(s.exercise_id);
+      if (existing) {
+        existing.sets.push(draftSet);
+      } else {
+        grouped.set(s.exercise_id, { exercise: exObj, sets: [draftSet] });
+      }
+    }
+    setBlocks(Array.from(grouped.values()));
+
+    setCardioRows(
+      (d.cardio || []).map((c) => ({
+        cardio_type: c.cardio_type || 'Eğimli Yürüyüş (Incline)',
+        duration_min: c.duration_min || 20,
+        fasted: Boolean(c.fasted),
+        distance_km: c.distance_km ?? null,
+        kcal_est: c.kcal_est ?? null,
+        notes: c.notes || '',
+      }))
+    );
+
+    setEditingWorkoutId(d.id);
+    setView('new');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleSaveWorkout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (blocks.length === 0 && cardioRows.length === 0) {
@@ -356,27 +422,43 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
       });
     });
 
+    const payload = {
+      date: wDate,
+      start_time: startTime,
+      title: title.trim() || 'Antrenman',
+      duration_min: Math.max(5, Number(durationMin) || 60),
+      energy_score: energyScore,
+      sleep_hours: sleepHours ? Number(sleepHours) : null,
+      notes: notes.trim(),
+      sets: flatSets,
+      cardio: cardioRows.map((c) => ({ ...c, notes: (c.notes || '').trim() })),
+    };
+
     setSavingWorkout(true);
     try {
-      const created = await api.createWorkout({
-        date: wDate,
-        start_time: startTime,
-        title: title.trim() || 'Antrenman',
-        duration_min: Math.max(5, Number(durationMin) || 60),
-        energy_score: energyScore,
-        sleep_hours: sleepHours ? Number(sleepHours) : null,
-        notes: notes.trim(),
-        sets: flatSets,
-        cardio: cardioRows.map((c) => ({ ...c, notes: (c.notes || '').trim() })),
-      });
-      onToast('success', `"${created.title}" antrenmanı kaydedildi!`);
-      setBlocks([]);
-      setCardioRows([]);
-      setNotes('');
-      const wList = await api.getWorkouts(60);
-      setWorkouts(wList);
-      setSelectedWorkoutId(created.id);
-      setView('history');
+      if (editingWorkoutId !== null) {
+        const updated = await api.updateWorkout(editingWorkoutId, payload);
+        setDetail(updated);
+        setSelectedWorkoutId(updated.id);
+        setEditingWorkoutId(null);
+        setBlocks([]);
+        setCardioRows([]);
+        setNotes('');
+        const wList = await api.getWorkouts(60);
+        setWorkouts(wList);
+        onToast('success', 'İdman güncellendi!');
+        setView('history');
+      } else {
+        const created = await api.createWorkout(payload);
+        onToast('success', `"${created.title}" antrenmanı kaydedildi!`);
+        setBlocks([]);
+        setCardioRows([]);
+        setNotes('');
+        const wList = await api.getWorkouts(60);
+        setWorkouts(wList);
+        setSelectedWorkoutId(created.id);
+        setView('history');
+      }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Antrenman kaydedilemedi.');
     } finally {
@@ -508,7 +590,12 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
             Geçmiş ({workouts.length})
           </button>
           <button
-            onClick={() => setView('new')}
+            onClick={() => {
+              if (editingWorkoutId !== null) {
+                resetWorkoutForm();
+              }
+              setView('new');
+            }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 ${
               view === 'new' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
             }`}
@@ -529,9 +616,33 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
         </div>
       </div>
 
-      {/* VIEW 1: NEW WORKOUT BUILDER */}
+      {/* VIEW 1: NEW / EDIT WORKOUT BUILDER */}
       {view === 'new' && (
         <form onSubmit={handleSaveWorkout} className="space-y-4">
+          {editingWorkoutId !== null && (
+            <div className="rounded-2xl bg-cyan-500/12 border border-cyan-500/40 px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2.5 py-0.5 rounded-full bg-cyan-400 text-zinc-950 text-[11px] font-extrabold inline-flex items-center gap-1">
+                  <Pencil className="w-3 h-3" />
+                  İdmanı Düzenle &amp; Hareket Ekle
+                </span>
+                <span className="text-xs text-cyan-100">
+                  Mevcut setlerini güncelleyebilir, yeni hareket, set veya kardiyo ekleyebilirsin.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  resetWorkoutForm();
+                  setView('history');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold shrink-0"
+              >
+                İptal
+              </button>
+            </div>
+          )}
+
           <div className="card-athletic rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap gap-1.5">
               {TITLE_PRESETS.map((p) => (
@@ -958,7 +1069,13 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
             ) : (
               <Check className="w-4 h-4" />
             )}
-            {savingWorkout ? 'Kaydediliyor...' : 'Antrenmanı Kaydet & Karşılaştır'}
+            {savingWorkout
+              ? editingWorkoutId !== null
+                ? 'Güncelleniyor...'
+                : 'Kaydediliyor...'
+              : editingWorkoutId !== null
+              ? 'Değişiklikleri Kaydet'
+              : 'Antrenmanı Kaydet & Karşılaştır'}
           </button>
         </form>
       )}
@@ -1051,13 +1168,25 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                         {detail.sleep_hours ? ` • Uyku ${detail.sleep_hours}s` : ''}
                       </p>
                     </div>
-                    <button
-                      onClick={() => handleDeleteWorkout(detail.id)}
-                      className="p-2 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-rose-400"
-                      title="Antrenmanı Sil"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => startEditWorkout(detail)}
+                        className="px-3 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                        title="Bu idmanı düzenle veya yeni hareket/set ekle"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Düzenle / Hareket Ekle
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteWorkout(detail.id)}
+                        className="p-2 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-rose-400"
+                        title="Antrenmanı Sil"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
                   {detail.notes && (
