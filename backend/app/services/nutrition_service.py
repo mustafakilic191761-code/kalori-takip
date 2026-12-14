@@ -568,3 +568,137 @@ def apply_template(
         "added_count": len(created_entries),
         "entries": created_entries,
     }
+
+
+def get_recent_foods(conn: Any, user_id: int, limit: int = 20) -> list[dict[str, Any]]:
+    """Return user's most frequently & recently eaten unique foods over the last 30 days."""
+    cutoff = (date.today() - timedelta(days=30)).isoformat()
+    rows = conn.execute(
+        """
+        SELECT ne.id AS entry_id, ne.date AS entry_date, ne.grams AS entry_grams, ne.state AS entry_state,
+               f.*,
+               CASE WHEN uff.food_id IS NOT NULL THEN 1 ELSE 0 END AS user_fav
+        FROM nutrition_entries ne
+        JOIN foods f ON f.id = ne.food_id
+        LEFT JOIN user_food_favorites uff
+          ON uff.food_id = f.id AND uff.user_id = ?
+        WHERE ne.user_id = ?
+          AND ne.food_id IS NOT NULL
+          AND ne.date >= ?
+        ORDER BY ne.date DESC, ne.id DESC
+        """,
+        (user_id, user_id, cutoff),
+    ).fetchall()
+
+    agg: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        fid = int(r["id"])
+        if fid in agg:
+            agg[fid]["eat_count"] += 1
+            continue
+        unit_grams = float(r["unit_grams"] or 100.0)
+        raw_sg = r.get("serving_grams")
+        serving_grams = float(raw_sg) if (raw_sg is not None and float(raw_sg) > 0) else unit_grams
+        serving_label = str(r.get("serving_label") or "").strip()
+        if not serving_label:
+            un = str(r["unit_name"] or "porsiyon").strip() or "porsiyon"
+            serving_label = f"1 {un} ({int(round(serving_grams))}g)" if serving_grams != 100.0 else "100g"
+        agg[fid] = {
+            "id": fid,
+            "name": r["name"],
+            "brand": str(r["brand"] or ""),
+            "barcode": str(r.get("barcode") or ""),
+            "market_tag": r["market_tag"],
+            "category": r["category"],
+            "is_custom": bool(r["is_custom"]),
+            "is_favorite": bool(r["user_fav"]),
+            "calories_per_100g": float(r["calories_per_100g"]),
+            "protein_per_100g": float(r["protein_per_100g"]),
+            "carbs_per_100g": float(r["carbs_per_100g"]),
+            "fat_per_100g": float(r["fat_per_100g"]),
+            "fiber_per_100g": float(r["fiber_per_100g"]),
+            "sodium_mg_per_100g": float(r["sodium_mg_per_100g"]),
+            "default_state": r["default_state"],
+            "cooked_weight_ratio": float(r["cooked_weight_ratio"]),
+            "unit_name": r["unit_name"],
+            "unit_grams": unit_grams,
+            "serving_label": serving_label,
+            "serving_grams": serving_grams,
+            "source": str(r.get("source") or "seed"),
+            "is_estimated": bool(r.get("is_estimated") or 0),
+            "last_grams": float(r["entry_grams"]),
+            "last_state": str(r["entry_state"] or r["default_state"] or "raw"),
+            "eat_count": 1,
+            "_sort_date": str(r["entry_date"]),
+            "_sort_id": int(r["entry_id"]),
+        }
+
+    ranked = sorted(
+        agg.values(),
+        key=lambda x: (-x["eat_count"], x["_sort_date"], x["_sort_id"]),
+    )
+    # Break ties on eat_count by most recent date & entry_id descending
+    ranked.sort(key=lambda x: (x["eat_count"], x["_sort_date"], x["_sort_id"]), reverse=True)
+    lim = max(1, min(limit, 100))
+    out: list[dict[str, Any]] = []
+    for item in ranked[:lim]:
+        item.pop("_sort_date", None)
+        item.pop("_sort_id", None)
+        out.append(item)
+    return out
+
+
+def copy_meal_entries(
+    conn: Any,
+    user_id: int,
+    from_date: str,
+    to_date: str,
+    meal_type: str,
+    status: str = "eaten",
+) -> dict[str, Any]:
+    """Copy all entries from (from_date, meal_type) into (to_date, meal_type) for user_id."""
+    rows = conn.execute(
+        """
+        SELECT * FROM nutrition_entries
+        WHERE user_id = ? AND date = ? AND meal_type = ?
+        ORDER BY id ASC
+        """,
+        (user_id, from_date, meal_type),
+    ).fetchall()
+
+    now = now_iso()
+    logged_at = now if status == "eaten" else None
+    for r in rows:
+        conn.execute(
+            """
+            INSERT INTO nutrition_entries (
+                user_id, date, meal_type, status, food_id, food_name, grams, state, unit_count,
+                calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, logged_at, notes, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                to_date,
+                meal_type,
+                status,
+                r["food_id"],
+                r["food_name"],
+                r["grams"],
+                r["state"],
+                r["unit_count"],
+                r["calories"],
+                r["protein_g"],
+                r["carbs_g"],
+                r["fat_g"],
+                r["fiber_g"],
+                r["sodium_mg"],
+                logged_at,
+                r["notes"],
+                now,
+            ),
+        )
+    return {
+        "copied_count": len(rows),
+        "to_date": to_date,
+        "meal_type": meal_type,
+    }

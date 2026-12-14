@@ -649,3 +649,38 @@ def get_exercise_history(
         "vs_1w_ago": vs_1w,
         "vs_2w_ago": vs_2w,
     }
+
+
+def get_last_exercise_sets(conn: Any, user_id: int) -> dict[str, list[dict[str, Any]]]:
+    """Return the most recent workout's set list per exercise_id for user_id in a single fast query."""
+    rows = conn.execute(
+        """
+        SELECT ws.exercise_id, ws.workout_id, ws.set_number, ws.weight_kg, ws.reps, ws.rpe, ws.is_warmup
+        FROM workout_sets ws
+        JOIN workouts w ON w.id = ws.workout_id
+        WHERE w.user_id = ?
+        ORDER BY w.date DESC, w.id DESC, ws.set_number ASC, ws.id ASC
+        """,
+        (user_id,),
+    ).fetchall()
+
+    latest_wid_by_ex: dict[int, int] = {}
+    result: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        eid = int(r["exercise_id"])
+        wid = int(r["workout_id"])
+        if eid not in latest_wid_by_ex:
+            latest_wid_by_ex[eid] = wid
+            result[str(eid)] = []
+        if latest_wid_by_ex[eid] != wid:
+            continue
+        result[str(eid)].append(
+            {
+                "set_number": int(r["set_number"]),
+                "weight_kg": float(r["weight_kg"]),
+                "reps": int(r["reps"]),
+                "rpe": float(r["rpe"]) if r["rpe"] is not None else None,
+                "is_warmup": bool(r["is_warmup"]),
+            }
+        )
+    return result

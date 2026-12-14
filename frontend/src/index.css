@@ -2,24 +2,40 @@
 
 @layer base {
   :root {
-    color-scheme: dark;
-    --bg-obsidian: #09090b;
-    --bg-card: #121216;
-    --bg-elevated: #18181b;
+    color-scheme: light;
+    --bg-app: #f5f7fb;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f1f5f9;
+    --bg-subtle: #e8eef5;
+    --border-soft: rgba(15, 23, 42, 0.09);
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
   }
 
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg-app: #131824;
+    --bg-surface: #1c2333;
+    --bg-elevated: #242d40;
+    --bg-subtle: #2c364d;
+    --border-soft: rgba(148, 163, 184, 0.16);
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+  }
+
   html,
   body {
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
     overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
+    transition: background-color 200ms ease, color 200ms ease;
   }
 
   input,
@@ -58,18 +74,257 @@
   padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
 }
 
-/* Athletic Dark Cards */
+/* ==========================================================================
+   Cards & Glass Surfaces (Light default + Soft Slate Dark)
+   ========================================================================== */
 .card-athletic {
-  background: linear-gradient(180deg, rgba(24, 24, 27, 0.92) 0%, rgba(15, 15, 19, 0.96) 100%);
-  border: 1px solid rgba(63, 63, 70, 0.45);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+  transition: background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
 }
 
 .card-glass {
-  background: rgba(18, 18, 22, 0.82);
+  background: rgba(255, 255, 255, 0.88);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(63, 63, 70, 0.4);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+html[data-theme="dark"] .card-athletic {
+  background: linear-gradient(180deg, rgba(31, 39, 57, 0.94) 0%, rgba(28, 35, 51, 0.98) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: 0 8px 28px rgba(7, 10, 20, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+html[data-theme="dark"] .card-glass {
+  background: rgba(28, 35, 51, 0.86);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+/* ==========================================================================
+   YUMUŞAK GECE (Soft Slate Dark — replaces harsh #09090b pitch black)
+   ========================================================================== */
+html[data-theme="dark"] .bg-\[\#09090b\] {
+  background-color: #131824 !important;
+}
+html[data-theme="dark"] .bg-\[\#09090b\]\/85 {
+  background-color: rgba(19, 24, 36, 0.88) !important;
+}
+html[data-theme="dark"] .bg-\[\#09090b\]\/90,
+html[data-theme="dark"] .bg-\[\#09090b\]\/95 {
+  background-color: rgba(19, 24, 36, 0.94) !important;
+}
+html[data-theme="dark"] .bg-\[\#0c0c0f\]\/95,
+html[data-theme="dark"] .bg-\[\#0c0c0f\] {
+  background-color: rgba(24, 30, 44, 0.96) !important;
+}
+html[data-theme="dark"] .bg-\[\#121216\] {
+  background-color: #1c2333 !important;
+}
+html[data-theme="dark"] .bg-zinc-950 {
+  background-color: #161c2b !important;
+}
+html[data-theme="dark"] .bg-zinc-950\/95,
+html[data-theme="dark"] .bg-zinc-950\/90,
+html[data-theme="dark"] .bg-zinc-950\/85,
+html[data-theme="dark"] .bg-zinc-950\/80,
+html[data-theme="dark"] .bg-zinc-950\/75,
+html[data-theme="dark"] .bg-zinc-950\/70 {
+  background-color: rgba(22, 28, 43, 0.86) !important;
+}
+html[data-theme="dark"] .bg-zinc-900 {
+  background-color: #212a3d !important;
+}
+html[data-theme="dark"] .bg-zinc-900\/90,
+html[data-theme="dark"] .bg-zinc-900\/85,
+html[data-theme="dark"] .bg-zinc-900\/80,
+html[data-theme="dark"] .bg-zinc-900\/60,
+html[data-theme="dark"] .bg-zinc-900\/40 {
+  background-color: rgba(36, 45, 64, 0.82) !important;
+}
+html[data-theme="dark"] .bg-zinc-800,
+html[data-theme="dark"] .bg-zinc-800\/80,
+html[data-theme="dark"] .bg-zinc-800\/90 {
+  background-color: #2a344a !important;
+}
+html[data-theme="dark"] .border-zinc-800,
+html[data-theme="dark"] .border-zinc-800\/90,
+html[data-theme="dark"] .border-zinc-800\/80,
+html[data-theme="dark"] .border-zinc-800\/70,
+html[data-theme="dark"] .border-zinc-800\/60 {
+  border-color: rgba(148, 163, 184, 0.16) !important;
+}
+html[data-theme="dark"] .border-zinc-700,
+html[data-theme="dark"] .border-zinc-700\/80,
+html[data-theme="dark"] .border-zinc-700\/70 {
+  border-color: rgba(148, 163, 184, 0.24) !important;
+}
+
+/* ==========================================================================
+   FERAH AÇIK (Airy Light Theme — #f5f7fb canvas, #ffffff cards, crisp text)
+   ========================================================================== */
+html[data-theme="light"] .bg-\[\#09090b\] {
+  background-color: #f5f7fb !important;
+}
+html[data-theme="light"] .bg-\[\#09090b\]\/85 {
+  background-color: rgba(245, 247, 251, 0.9) !important;
+}
+html[data-theme="light"] .bg-\[\#09090b\]\/90,
+html[data-theme="light"] .bg-\[\#09090b\]\/95 {
+  background-color: rgba(255, 255, 255, 0.94) !important;
+}
+html[data-theme="light"] .bg-\[\#0c0c0f\]\/95,
+html[data-theme="light"] .bg-\[\#0c0c0f\],
+html[data-theme="light"] .bg-\[\#121216\] {
+  background-color: #ffffff !important;
+}
+html[data-theme="light"] .bg-zinc-950,
+html[data-theme="light"] .bg-zinc-950\/95,
+html[data-theme="light"] .bg-zinc-950\/90,
+html[data-theme="light"] .bg-zinc-950\/85,
+html[data-theme="light"] .bg-zinc-950\/80,
+html[data-theme="light"] .bg-zinc-950\/75,
+html[data-theme="light"] .bg-zinc-950\/70,
+html[data-theme="light"] .bg-zinc-950\/40 {
+  background-color: #f1f5f9 !important;
+}
+html[data-theme="light"] .bg-zinc-900,
+html[data-theme="light"] .bg-zinc-900\/90,
+html[data-theme="light"] .bg-zinc-900\/85,
+html[data-theme="light"] .bg-zinc-900\/80,
+html[data-theme="light"] .bg-zinc-900\/70,
+html[data-theme="light"] .bg-zinc-900\/60,
+html[data-theme="light"] .bg-zinc-900\/40 {
+  background-color: #eef2f7 !important;
+}
+html[data-theme="light"] .bg-zinc-800,
+html[data-theme="light"] .bg-zinc-800\/90,
+html[data-theme="light"] .bg-zinc-800\/80,
+html[data-theme="light"] .bg-zinc-800\/60 {
+  background-color: #e2e8f0 !important;
+}
+html[data-theme="light"] .hover\:bg-zinc-800:hover,
+html[data-theme="light"] .hover\:bg-zinc-800\/60:hover,
+html[data-theme="light"] .hover\:bg-zinc-900:hover,
+html[data-theme="light"] .hover\:bg-zinc-900\/80:hover {
+  background-color: #e2e8f0 !important;
+}
+
+/* Soft borders & dividers in Light Mode */
+html[data-theme="light"] .border-zinc-800,
+html[data-theme="light"] .border-zinc-800\/90,
+html[data-theme="light"] .border-zinc-800\/80,
+html[data-theme="light"] .border-zinc-800\/70,
+html[data-theme="light"] .border-zinc-800\/60 {
+  border-color: rgba(15, 23, 42, 0.09) !important;
+}
+html[data-theme="light"] .border-zinc-700,
+html[data-theme="light"] .border-zinc-700\/80,
+html[data-theme="light"] .border-zinc-700\/70 {
+  border-color: rgba(15, 23, 42, 0.15) !important;
+}
+html[data-theme="light"] .divide-zinc-800\/70 > :not([hidden]) ~ :not([hidden]),
+html[data-theme="light"] .divide-zinc-800 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+/* Neutral Typography in Light Mode */
+html[data-theme="light"] .text-zinc-50,
+html[data-theme="light"] .text-zinc-100 {
+  color: #0f172a !important;
+}
+html[data-theme="light"] .text-zinc-200 {
+  color: #1e293b !important;
+}
+html[data-theme="light"] .text-zinc-300 {
+  color: #334155 !important;
+}
+html[data-theme="light"] .text-zinc-400 {
+  color: #475569 !important;
+}
+html[data-theme="light"] .text-zinc-500 {
+  color: #64748b !important;
+}
+html[data-theme="light"] .text-zinc-600 {
+  color: #94a3b8 !important;
+}
+html[data-theme="light"] .hover\:text-zinc-100:hover,
+html[data-theme="light"] .hover\:text-zinc-200:hover {
+  color: #0f172a !important;
+}
+
+/* High-contrast Accent Colors in Light Mode (Badges, Labels, Links) */
+html[data-theme="light"] .text-emerald-200,
+html[data-theme="light"] .text-emerald-300 {
+  color: #047857 !important;
+}
+html[data-theme="light"] .text-emerald-400 {
+  color: #059669 !important;
+}
+html[data-theme="light"] .text-cyan-100,
+html[data-theme="light"] .text-cyan-200,
+html[data-theme="light"] .text-cyan-300 {
+  color: #0e7490 !important;
+}
+html[data-theme="light"] .text-cyan-400 {
+  color: #0891b2 !important;
+}
+html[data-theme="light"] .text-amber-200,
+html[data-theme="light"] .text-amber-300,
+html[data-theme="light"] .text-amber-300\/90 {
+  color: #b45309 !important;
+}
+html[data-theme="light"] .text-amber-400 {
+  color: #d97706 !important;
+}
+html[data-theme="light"] .text-rose-200,
+html[data-theme="light"] .text-rose-300 {
+  color: #be123c !important;
+}
+html[data-theme="light"] .text-rose-400 {
+  color: #e11d48 !important;
+}
+html[data-theme="light"] .text-violet-300 {
+  color: #6d28d9 !important;
+}
+html[data-theme="light"] .text-indigo-300 {
+  color: #4338ca !important;
+}
+
+/* Keep crisp white inputs on light mode */
+html[data-theme="light"] input:not([type="checkbox"]):not([type="radio"]),
+html[data-theme="light"] select,
+html[data-theme="light"] textarea {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+}
+html[data-theme="light"] input::placeholder,
+html[data-theme="light"] textarea::placeholder {
+  color: #94a3b8 !important;
+}
+
+/* Soften dark gradient middle stops in Light Mode */
+html[data-theme="light"] .via-zinc-950\/95,
+html[data-theme="light"] .via-zinc-950\/90,
+html[data-theme="light"] .via-zinc-900 {
+  --tw-gradient-via: #ffffff !important;
+}
+html[data-theme="light"] .from-zinc-900 {
+  --tw-gradient-from: #ffffff !important;
+}
+html[data-theme="light"] .via-\[\#0d1117\] {
+  --tw-gradient-via: #f8fafc !important;
+}
+html[data-theme="light"] .to-emerald-950\/50 {
+  --tw-gradient-to: rgba(16, 185, 129, 0.1) !important;
+}
+html[data-theme="light"] .bg-black\/55 {
+  background-color: rgba(15, 23, 42, 0.06) !important;
+  border-color: rgba(15, 23, 42, 0.1) !important;
 }
 
 /* Subtle Custom Scrollbars */
@@ -83,12 +338,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #27272a;
+  background: rgba(100, 116, 139, 0.35);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
+  background: rgba(100, 116, 139, 0.55);
 }
 
 /* Hide scrollbar for horizontal chips on mobile */

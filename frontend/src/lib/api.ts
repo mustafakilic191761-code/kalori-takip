@@ -16,6 +16,8 @@ import type {
   ChatSession,
   Coach,
   CoachCompareResponse,
+  CopyMealRequest,
+  CopyMealResponse,
   CravingRescueResponse,
   DailyMetrics,
   Exercise,
@@ -24,6 +26,7 @@ import type {
   Food,
   FoodCreateInput,
   HealthResponse,
+  LastExerciseSetItem,
   MealSupplementTriggerRequest,
   MealSupplementTriggerResponse,
   MealTemplate,
@@ -38,6 +41,7 @@ import type {
   Profile,
   ProfileUpdateInput,
   PushSubscribeRequest,
+  RecentFood,
   SupplementAiReviewResponse,
   SupplementCatalogItem,
   SupplementCatalogResponse,
@@ -325,6 +329,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ target_date, as_status }),
     }),
+  getRecentFoods: async (limit = 20) => {
+    const data = await request<unknown>(`/api/nutrition/recent-foods${qs({ limit })}`);
+    return unwrapArray<RecentFood>(data);
+  },
+  copyMeal: (body: CopyMealRequest) =>
+    request<CopyMealResponse>('/api/nutrition/copy-meal', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateDailyMetrics: (body: Partial<DailyMetrics> & { date: string }) =>
     request<DailyMetrics>('/api/nutrition/metrics', { method: 'PUT', body: JSON.stringify(body) }),
 
@@ -374,6 +387,8 @@ export const api = {
   deleteWorkout: (id: number) => request<void>(`/api/workouts/${id}`, { method: 'DELETE' }),
   getExerciseHistory: (exerciseId: number, days = 90) =>
     request<ExerciseHistoryResponse>(`/api/workouts/exercise-history/${exerciseId}${qs({ days })}`),
+  getLastExerciseSets: () =>
+    request<Record<string, LastExerciseSetItem[]>>('/api/workouts/last-exercise-sets'),
   analyzeWorkout: (id: number) =>
     request<WorkoutAnalyzeResponse>(`/api/workouts/${id}/analyze`, { method: 'POST' }),
 

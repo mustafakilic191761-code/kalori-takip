@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.db import get_conn
 from app.schemas import (
+    CopyMealRequest,
     CopyYesterdayRequest,
     DailyMetricsUpdate,
     NutritionEntryCreate,
@@ -19,10 +20,12 @@ from app.schemas import (
 from app.services.auth_service import get_current_user
 from app.services.nutrition_service import (
     apply_template,
+    copy_meal_entries,
     copy_yesterday_entries,
     create_nutrition_entry,
     create_template,
     get_day_summary,
+    get_recent_foods,
     list_templates,
     patch_nutrition_entry,
     upsert_daily_metrics,
@@ -91,6 +94,31 @@ def copy_yesterday(
     with get_conn() as conn:
         return copy_yesterday_entries(
             conn, int(current_user["id"]), payload.target_date, payload.as_status
+        )
+
+
+@router.get("/nutrition/recent-foods")
+def recent_foods(
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        return get_recent_foods(conn, int(current_user["id"]), limit=limit)
+
+
+@router.post("/nutrition/copy-meal")
+def copy_meal(
+    payload: CopyMealRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        return copy_meal_entries(
+            conn,
+            user_id=int(current_user["id"]),
+            from_date=payload.from_date,
+            to_date=payload.to_date,
+            meal_type=payload.meal_type,
+            status=payload.status,
         )
 
 

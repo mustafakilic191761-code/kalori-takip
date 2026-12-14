@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="tr" class="dark" style="background-color:#09090b;color:#f4f4f5">
+<html lang="tr" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -8,8 +8,23 @@
     />
     <title>Kalori Takip — Kişisel Makro, Antrenman & AI Koç</title>
     <meta name="description" content="Kişisel kalori, makro planlama, ağırlık takibi ve bilimsel yapay zeka fitness koçu." />
-    <meta name="theme-color" content="#09090b" />
-    <meta name="background-color" content="#09090b" />
+    <meta name="theme-color" content="#f5f7fb" />
+    <meta name="background-color" content="#f5f7fb" />
+    <script>
+      (function () {
+        try {
+          var m = localStorage.getItem('kalori_theme') === 'dark' ? 'dark' : 'light';
+          var bg = m === 'dark' ? '#131824' : '#f5f7fb';
+          var fg = m === 'dark' ? '#f1f5f9' : '#0f172a';
+          document.documentElement.dataset.theme = m;
+          document.documentElement.classList.toggle('dark', m === 'dark');
+          document.documentElement.style.backgroundColor = bg;
+          document.documentElement.style.color = fg;
+          var tc = document.querySelector('meta[name="theme-color"]');
+          if (tc) tc.setAttribute('content', bg);
+        } catch (e) {}
+      })();
+    </script>
 
     <!-- iPhone / iOS Safari PWA ("Ana Ekrana Ekle") -->
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -102,7 +117,7 @@
       })();
     </script>
   </head>
-  <body style="background-color:#09090b;color:#f4f4f5;margin:0" class="bg-[#09090b] text-zinc-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
+  <body class="antialiased selection:bg-emerald-500/30 selection:text-emerald-700 dark:selection:text-emerald-200" style="margin:0">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

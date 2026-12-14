@@ -618,3 +618,11 @@ class WidgetSummaryResponse(BaseModel):
     supplements_pending: list[str]
     lockscreen_line: str
     updated_at: str
+
+
+# ---------- 3.15 Fast Flow Helpers (UX Renewal Wave 2 & 3) ----------
+class CopyMealRequest(BaseModel):
+    from_date: IsoDate
+    to_date: IsoDate
+    meal_type: Literal["kahvalti", "ogle", "aksam", "ara_ogun"]
+    status: Literal["eaten", "planned"] = "eaten"

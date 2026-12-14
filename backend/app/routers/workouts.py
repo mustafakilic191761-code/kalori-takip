@@ -14,6 +14,7 @@ from app.services.workout_service import (
     create_exercise,
     create_workout,
     get_exercise_history,
+    get_last_exercise_sets,
     get_workout_detail,
     list_exercises,
     list_workouts,
@@ -55,6 +56,14 @@ def get_workouts(
 ) -> list[dict[str, Any]]:
     with get_conn() as conn:
         return list_workouts(conn, int(current_user["id"]), days=days)
+
+
+@router.get("/workouts/last-exercise-sets")
+def workout_last_exercise_sets(
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, list[dict[str, Any]]]:
+    with get_conn() as conn:
+        return get_last_exercise_sets(conn, int(current_user["id"]))
 
 
 @router.get("/workouts/exercise-history/{exercise_id}")

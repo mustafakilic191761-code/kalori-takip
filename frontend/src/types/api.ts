@@ -186,6 +186,25 @@ export interface FoodCreateInput {
   is_estimated?: boolean;
 }
 
+export type RecentFood = Food & {
+  last_grams: number;
+  last_state: FoodState;
+  eat_count: number;
+};
+
+export interface CopyMealRequest {
+  from_date: string;
+  to_date: string;
+  meal_type: MealType;
+  status?: EntryStatus;
+}
+
+export interface CopyMealResponse {
+  copied_count: number;
+  to_date: string;
+  meal_type: string;
+}
+
 export type MealType =
   | 'kahvalti'
   | 'ogle'
@@ -877,4 +896,12 @@ export interface WidgetSummaryResponse {
   display_name: string;
   date: string;
   updated_at: string;
+}
+
+export interface LastExerciseSetItem {
+  set_number: number;
+  weight_kg: number;
+  reps: number;
+  rpe: number | null;
+  is_warmup: boolean;
 }

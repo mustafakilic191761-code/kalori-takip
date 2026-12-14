@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, RotateCcw, WifiOff, Zap } from 'lucide-react';
+import { Dumbbell, Loader2, RotateCcw, WifiOff, Zap } from 'lucide-react';
 import { Layout, type NavTab } from './components/Layout';
 import { OnboardingModal } from './components/OnboardingModal';
 import { CravingRescueModal } from './components/CravingRescueModal';
@@ -8,7 +8,7 @@ import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { NutritionPage } from './pages/NutritionPage';
 import { WhatIfPage } from './pages/WhatIfPage';
-import { WorkoutPage } from './pages/WorkoutPage';
+import { WorkoutPage, hasSavedWorkoutDraft } from './pages/WorkoutPage';
 import { WeightPage } from './pages/WeightPage';
 import { SupplementsPage } from './pages/SupplementsPage';
 import { CoachesPage } from './pages/CoachesPage';
@@ -23,6 +23,7 @@ import {
   setAuthToken,
   setUnauthorizedListener,
 } from './lib/api';
+import { applyTheme, getStoredTheme, type ThemeMode } from './lib/theme';
 import type { AuthStatusResponse, AuthUser, HealthResponse, MealType, Profile } from './types/api';
 
 const TAB_ROUTES: Record<NavTab, string> = {
@@ -68,6 +69,7 @@ function pathToTab(pathname: string): NavTab {
 }
 
 export function App() {
+  const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme());
   const [authReady, setAuthReady] = useState(false);
   const [bootstrapMsg, setBootstrapMsg] = useState('Kalori Takip hazırlanıyor...');
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
@@ -90,7 +92,27 @@ export function App() {
   const [cravingModalOpen, setCravingModalOpen] = useState(false);
   const [pendingChatIntent, setPendingChatIntent] = useState<PendingChatIntent | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [hasWorkoutDraft, setHasWorkoutDraft] = useState<boolean>(() => hasSavedWorkoutDraft());
   const bootstrappingRef = useRef(true);
+
+  useEffect(() => {
+    const syncDraft = () => setHasWorkoutDraft(hasSavedWorkoutDraft());
+    syncDraft();
+    window.addEventListener('kalori-workout-draft-change', syncDraft);
+    window.addEventListener('storage', syncDraft);
+    return () => {
+      window.removeEventListener('kalori-workout-draft-change', syncDraft);
+      window.removeEventListener('storage', syncDraft);
+    };
+  }, [activeTab]);
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  }, []);
 
   const pushToast = useCallback((type: 'success' | 'error' | 'info', message: string) => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -433,6 +455,8 @@ export function App() {
       <Layout
         activeTab={activeTab}
         onSelectTab={navigate}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         user={user}
         onLogout={handleLogout}
         profile={profile}
@@ -548,6 +572,18 @@ export function App() {
           onClose={() => setCravingModalOpen(false)}
           onAskCoach={(prompt) => handleOpenChatWithPrompt(prompt, 'craving')}
         />
+      )}
+
+      {hasWorkoutDraft && activeTab !== 'workout' && (
+        <button
+          type="button"
+          onClick={() => navigate('workout')}
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 right-4 lg:right-6 z-40 px-4 py-2.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs shadow-xl shadow-emerald-950/40 flex items-center gap-2 transition-all duration-200 active:scale-[0.97]"
+        >
+          <span className="w-2 h-2 rounded-full bg-zinc-950 animate-pulse" />
+          <Dumbbell className="w-4 h-4" />
+          <span>Aktif İdman Devam Ediyor • İdmana Dön</span>
+        </button>
       )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

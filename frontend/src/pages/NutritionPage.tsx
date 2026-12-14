@@ -4,6 +4,7 @@ import {
   Bell,
   BookmarkPlus,
   Check,
+  Copy,
   Globe,
   Layers,
   Loader2,
@@ -21,12 +22,13 @@ import type {
   EntryStatus,
   ExternalFoodCandidate,
   Food,
+  FoodState,
   MealSupplementReminder,
   MealTemplate,
   MealType,
   NutritionDayResponse,
 } from '../types/api';
-import { api, getCurrentTimeStr } from '../lib/api';
+import { api, getCurrentTimeStr, shiftDate } from '../lib/api';
 import {
   MEAL_LABELS,
   MEAL_ORDER,
@@ -38,6 +40,7 @@ import {
 import { AddFoodModal } from '../components/AddFoodModal';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { CustomFoodModal } from '../components/CustomFoodModal';
+import { QuickFoodDrawer } from '../components/QuickFoodDrawer';
 
 interface NutritionPageProps {
   selectedDate: string;
@@ -93,9 +96,14 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const [selectedFood, setSelectedFood] = useState<Food | null>(null);
+  const [selectedMealForModal, setSelectedMealForModal] = useState<MealType>(initialMealType);
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [editingCustomFood, setEditingCustomFood] = useState<Food | null>(null);
   const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
+
+  // FatSecret-style stay-open QuickFoodDrawer + Copy-Meal state
+  const [quickDrawerMeal, setQuickDrawerMeal] = useState<MealType | null>(null);
+  const [copyingMealType, setCopyingMealType] = useState<MealType | null>(null);
 
   // External Open Food Facts live search state
   const [externalResults, setExternalResults] = useState<ExternalFoodCandidate[]>([]);
@@ -245,6 +253,63 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
     }
   };
 
+  const triggerPostMealCheckForFood = useCallback(
+    (foodRef: Food | null, grams: number, state: FoodState, mealType: MealType, loggedAt?: string | null) => {
+      const macros = foodRef
+        ? previewFoodMacros(foodRef, grams || 100, state || 'raw')
+        : { fat_g: 0, carbs_g: 0 };
+      const nameLower = normalizeTr(`${foodRef?.name || ''} ${foodRef?.category || ''}`);
+      const hasCaffeineOrDairy = /(kahve|espresso|latte|cappuccino|cay|sut|yogurt|peynir|kefir|ayran)/.test(
+        nameLower
+      );
+      api
+        .triggerMealSupplements({
+          date: selectedDate,
+          meal_time: loggedAt || getCurrentTimeStr(),
+          meal_type: mealType,
+          meal_fat_g: Math.round((macros.fat_g || 0) * 10) / 10,
+          meal_carbs_g: Math.round((macros.carbs_g || 0) * 10) / 10,
+          has_caffeine_or_dairy: hasCaffeineOrDairy,
+          meal_note: foodRef?.name || '',
+        })
+        .then((res) => {
+          if (res.reminders && res.reminders.length > 0) {
+            setMealReminders(res.reminders);
+          }
+        })
+        .catch(() => {
+          // non-blocking
+        });
+    },
+    [selectedDate]
+  );
+
+  const handleCopyMealFromYesterday = async (mealType: MealType) => {
+    setCopyingMealType(mealType);
+    try {
+      const fromDate = shiftDate(selectedDate, -1);
+      const res = await api.copyMeal({
+        from_date: fromDate,
+        to_date: selectedDate,
+        meal_type: mealType,
+        status: 'eaten',
+      });
+      if (res.copied_count > 0) {
+        onToast(
+          'success',
+          `${MEAL_LABELS[mealType]} dününden ${res.copied_count} besin bugüne kopyalandı!`
+        );
+        loadTemplatesAndDay();
+      } else {
+        onToast('info', `Dün (${fmtDateTr(fromDate)}) ${MEAL_LABELS[mealType]} öğününde kayıt yoktu.`);
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Öğün kopyalanamadı.');
+    } finally {
+      setCopyingMealType(null);
+    }
+  };
+
   const handleAddEntry = async (payload: Parameters<typeof api.createNutritionEntry>[0]) => {
     const foodRef = selectedFood;
     try {
@@ -259,31 +324,13 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
 
       // Background meal-triggered supplement reminder check (non-blocking)
       if (payload.status === 'eaten') {
-        const macros = foodRef
-          ? previewFoodMacros(foodRef, payload.grams || 100, payload.state || 'raw')
-          : { fat_g: 0, carbs_g: 0 };
-        const nameLower = normalizeTr(`${foodRef?.name || ''} ${foodRef?.category || ''}`);
-        const hasCaffeineOrDairy = /(kahve|espresso|latte|cappuccino|cay|sut|yogurt|peynir|kefir|ayran)/.test(
-          nameLower
+        triggerPostMealCheckForFood(
+          foodRef,
+          payload.grams || 100,
+          payload.state || 'raw',
+          payload.meal_type,
+          payload.logged_at
         );
-        api
-          .triggerMealSupplements({
-            date: payload.date,
-            meal_time: payload.logged_at || getCurrentTimeStr(),
-            meal_type: payload.meal_type,
-            meal_fat_g: Math.round((macros.fat_g || 0) * 10) / 10,
-            meal_carbs_g: Math.round((macros.carbs_g || 0) * 10) / 10,
-            has_caffeine_or_dairy: hasCaffeineOrDairy,
-            meal_note: foodRef?.name || '',
-          })
-          .then((res) => {
-            if (res.reminders && res.reminders.length > 0) {
-              setMealReminders(res.reminders);
-            }
-          })
-          .catch(() => {
-            // non-blocking
-          });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Besin eklenemedi.';
@@ -613,6 +660,69 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
           </div>
         </div>
       )}
+
+      {/* FatSecret / MacroFactor Fast Meal Cards (+ Ekle & Dünden Kopyala) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        {(['kahvalti', 'ogle', 'aksam', 'ara_ogun'] as MealType[]).map((mealKey) => {
+          const mealEntries = (dayData?.entries || []).filter((e) => e.meal_type === mealKey);
+          const mealKcal = mealEntries.reduce((acc, e) => acc + (e.calories || 0), 0);
+          const mealProt = mealEntries.reduce((acc, e) => acc + (e.protein_g || 0), 0);
+          const copying = copyingMealType === mealKey;
+          return (
+            <div
+              key={mealKey}
+              className="card-athletic rounded-2xl p-3.5 flex flex-col justify-between gap-2.5"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-zinc-100">
+                    {MEAL_LABELS[mealKey]}
+                  </h3>
+                  <span className="text-xs font-extrabold text-emerald-300 tabular-nums">
+                    {fmtNum(Math.round(mealKcal))} kcal
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-400 tabular-nums">
+                  {mealEntries.length > 0
+                    ? `${mealEntries.length} besin • ${fmtNum(Math.round(mealProt))}g protein`
+                    : 'Henüz kayıt yok'}
+                </p>
+                {mealEntries.length > 0 && (
+                  <p className="text-[11px] text-zinc-500 truncate">
+                    {mealEntries.map((e) => e.food_name).join(', ')}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setQuickDrawerMeal(mealKey)}
+                  className="flex-1 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs flex items-center justify-center gap-1 transition-all active:scale-[0.98]"
+                >
+                  <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                  Ekle
+                </button>
+                <button
+                  type="button"
+                  disabled={copying}
+                  onClick={() => handleCopyMealFromYesterday(mealKey)}
+                  className="py-2 px-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 border border-zinc-800 text-zinc-300 text-[11px] font-bold flex items-center gap-1 shrink-0 transition-all active:scale-[0.98]"
+                  title={`Dünkü ${MEAL_LABELS[mealKey]} öğününü bugüne kopyala`}
+                >
+                  {copying ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-cyan-400" />
+                  )}
+                  <span className="hidden xl:inline">Dünden Kopyala</span>
+                  <span className="xl:hidden">Dün</span>
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
 
       {subTab === 'catalog' ? (
         <div className="space-y-3.5">
@@ -1056,6 +1166,32 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
         </div>
       )}
 
+      {quickDrawerMeal && (
+        <QuickFoodDrawer
+          date={selectedDate}
+          initialMealType={quickDrawerMeal}
+          allFoods={allFoods}
+          onClose={() => setQuickDrawerMeal(null)}
+          onEntryAdded={(food, grams, state, mealType) => {
+            loadTemplatesAndDay();
+            triggerPostMealCheckForFood(food, grams, state, mealType);
+          }}
+          onSelectForDetail={(food, mealType) => {
+            setSelectedMealForModal(mealType);
+            setSelectedFood(food);
+          }}
+          onOpenBarcode={() => setBarcodeModalOpen(true)}
+          onImportedExternal={(saved) => {
+            setAllFoods((prev) =>
+              prev.some((f) => f.id === saved.id)
+                ? prev.map((f) => (f.id === saved.id ? saved : f))
+                : [saved, ...prev]
+            );
+          }}
+          onToast={onToast}
+        />
+      )}
+
       {barcodeModalOpen && (
         <BarcodeScannerModal
           onClose={() => setBarcodeModalOpen(false)}
@@ -1067,7 +1203,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
         <AddFoodModal
           food={selectedFood}
           date={selectedDate}
-          initialMealType={initialMealType}
+          initialMealType={selectedMealForModal}
           onClose={() => setSelectedFood(null)}
           onSubmit={handleAddEntry}
         />

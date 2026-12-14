@@ -36,7 +36,7 @@ export const AddFoodModal: React.FC<AddFoodModalProps> = ({
   food,
   date,
   initialMealType = 'ogle',
-  initialStatus = 'planned',
+  initialStatus = 'eaten',
   onClose,
   onSubmit,
 }) => {

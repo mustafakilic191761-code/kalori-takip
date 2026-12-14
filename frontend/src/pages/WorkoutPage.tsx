@@ -6,6 +6,7 @@ import {
   Calendar,
   Check,
   Clock,
+  Copy,
   Dumbbell,
   Flame,
   Loader2,
@@ -13,6 +14,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  Timer,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -33,6 +35,7 @@ import type {
   ChatSource,
   Exercise,
   ExerciseHistoryResponse,
+  LastExerciseSetItem,
   WorkoutAnalyzeResponse,
   WorkoutDetail,
   WorkoutSetInput,
@@ -58,6 +61,70 @@ interface WorkoutPageProps {
   onToast: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
+export const ACTIVE_WORKOUT_DRAFT_KEY = 'kalori_active_workout_draft';
+
+interface SavedWorkoutDraft {
+  wDate: string;
+  startTime: string;
+  title: string;
+  durationMin: number;
+  energyScore: number;
+  sleepHours: string;
+  notes: string;
+  blocks: DraftExerciseBlock[];
+  cardioRows: CardioLogInput[];
+}
+
+export function hasSavedWorkoutDraft(): boolean {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_WORKOUT_DRAFT_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<SavedWorkoutDraft>;
+    return Boolean(
+      (Array.isArray(parsed.blocks) && parsed.blocks.length > 0) ||
+        (Array.isArray(parsed.cardioRows) && parsed.cardioRows.length > 0)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readSavedWorkoutDraft(): SavedWorkoutDraft | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_WORKOUT_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedWorkoutDraft>;
+    if (
+      (Array.isArray(parsed.blocks) && parsed.blocks.length > 0) ||
+      (Array.isArray(parsed.cardioRows) && parsed.cardioRows.length > 0)
+    ) {
+      return {
+        wDate: parsed.wDate || getTodayStr(),
+        startTime: parsed.startTime || getCurrentTimeStr(),
+        title: parsed.title || 'Push A',
+        durationMin: parsed.durationMin || 65,
+        energyScore: parsed.energyScore || 4,
+        sleepHours: parsed.sleepHours ?? '7.5',
+        notes: parsed.notes || '',
+        blocks: Array.isArray(parsed.blocks) ? parsed.blocks : [],
+        cardioRows: Array.isArray(parsed.cardioRows) ? parsed.cardioRows : [],
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function clearSavedWorkoutDraft(): void {
+  try {
+    window.localStorage.removeItem(ACTIVE_WORKOUT_DRAFT_KEY);
+    window.dispatchEvent(new Event('kalori-workout-draft-change'));
+  } catch {
+    // ignore
+  }
+}
+
 interface DraftExerciseBlock {
   exercise: Exercise;
   sets: Array<{
@@ -66,6 +133,7 @@ interface DraftExerciseBlock {
     rpe: string;
     is_warmup: boolean;
     notes: string;
+    completed?: boolean;
   }>;
 }
 
@@ -100,11 +168,17 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
   onContinueInChat,
   onToast,
 }) => {
-  const [view, setView] = useState<'history' | 'new' | 'progress'>('history');
+  const initialDraft = useMemo(() => readSavedWorkoutDraft(), []);
+  const [view, setView] = useState<'history' | 'new' | 'progress'>(() =>
+    initialDraft ? 'new' : 'history'
+  );
 
   // Lists
   const [workouts, setWorkouts] = useState<WorkoutSummary[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
+  const [lastExerciseSets, setLastExerciseSets] = useState<Record<string, LastExerciseSetItem[]>>(
+    {}
+  );
   const [loadingList, setLoadingList] = useState(true);
 
   // Selected Workout Detail
@@ -121,21 +195,26 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
   const [exerciseHistory, setExerciseHistory] = useState<ExerciseHistoryResponse | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
-  // New / Edit Workout Builder Form
+  // New / Edit Workout Builder Form (auto-restores active draft if present!)
   const [editingWorkoutId, setEditingWorkoutId] = useState<number | null>(null);
-  const [wDate, setWDate] = useState(selectedDate || getTodayStr());
-  const [startTime, setStartTime] = useState(getCurrentTimeStr());
-  const [title, setTitle] = useState('Push A');
-  const [durationMin, setDurationMin] = useState(65);
-  const [energyScore, setEnergyScore] = useState(4);
-  const [sleepHours, setSleepHours] = useState<string>('7.5');
-  const [notes, setNotes] = useState('');
-  const [blocks, setBlocks] = useState<DraftExerciseBlock[]>([]);
-  const [cardioRows, setCardioRows] = useState<CardioLogInput[]>([]);
+  const [wDate, setWDate] = useState(initialDraft?.wDate || selectedDate || getTodayStr());
+  const [startTime, setStartTime] = useState(initialDraft?.startTime || getCurrentTimeStr());
+  const [title, setTitle] = useState(initialDraft?.title || 'Push A');
+  const [durationMin, setDurationMin] = useState(initialDraft?.durationMin || 65);
+  const [energyScore, setEnergyScore] = useState(initialDraft?.energyScore || 4);
+  const [sleepHours, setSleepHours] = useState<string>(initialDraft?.sleepHours ?? '7.5');
+  const [notes, setNotes] = useState(initialDraft?.notes || '');
+  const [blocks, setBlocks] = useState<DraftExerciseBlock[]>(initialDraft?.blocks || []);
+  const [cardioRows, setCardioRows] = useState<CardioLogInput[]>(initialDraft?.cardioRows || []);
   const [savingWorkout, setSavingWorkout] = useState(false);
 
-  // Exercise picker modal
+  // Floating Rest Timer (auto-starts on set ✓)
+  const [restPresetSec, setRestPresetSec] = useState<number>(90);
+  const [restRemainingSec, setRestRemainingSec] = useState<number | null>(null);
+
+  // Exercise picker modal (Hevy / Strong multi-select checkbox cart)
   const [exPickerOpen, setExPickerOpen] = useState(false);
+  const [selectedExIds, setSelectedExIds] = useState<number[]>([]);
   const [exQuery, setExQuery] = useState('');
   const [exMuscle, setExMuscle] = useState('');
   const [newExName, setNewExName] = useState('');
@@ -143,15 +222,73 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
   const [newExEquipment, setNewExEquipment] = useState('Barbell');
   const [creatingEx, setCreatingEx] = useState(false);
 
-  useModalBehavior(exPickerOpen, () => setExPickerOpen(false));
+  useModalBehavior(exPickerOpen, () => {
+    setExPickerOpen(false);
+    setSelectedExIds([]);
+  });
+
+  // Auto-persist active workout draft (when creating a new workout with >=1 exercise or cardio)
+  useEffect(() => {
+    if (editingWorkoutId !== null) return;
+    if (blocks.length > 0 || cardioRows.length > 0) {
+      try {
+        const draft: SavedWorkoutDraft = {
+          wDate,
+          startTime,
+          title,
+          durationMin,
+          energyScore,
+          sleepHours,
+          notes,
+          blocks,
+          cardioRows,
+        };
+        window.localStorage.setItem(ACTIVE_WORKOUT_DRAFT_KEY, JSON.stringify(draft));
+        window.dispatchEvent(new Event('kalori-workout-draft-change'));
+      } catch {
+        // ignore storage quota errors
+      }
+    } else {
+      clearSavedWorkoutDraft();
+    }
+  }, [
+    editingWorkoutId,
+    wDate,
+    startTime,
+    title,
+    durationMin,
+    energyScore,
+    sleepHours,
+    notes,
+    blocks,
+    cardioRows,
+  ]);
+
+  // Rest Timer countdown
+  useEffect(() => {
+    if (restRemainingSec === null) return;
+    if (restRemainingSec <= 0) {
+      const t = window.setTimeout(() => setRestRemainingSec(null), 1200);
+      return () => window.clearTimeout(t);
+    }
+    const id = window.setInterval(() => {
+      setRestRemainingSec((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [restRemainingSec]);
 
   // No selectedWorkoutId/progressExerciseId in deps → clicking items NEVER reloads the whole list!
   const loadBaseData = useCallback(async () => {
     setLoadingList(true);
     try {
-      const [wList, exList] = await Promise.all([api.getWorkouts(60), api.getExercises()]);
+      const [wList, exList, lastSetsMap] = await Promise.all([
+        api.getWorkouts(60),
+        api.getExercises(),
+        api.getLastExerciseSets().catch(() => ({} as Record<string, LastExerciseSetItem[]>)),
+      ]);
       setWorkouts(wList);
       setExercises(exList);
+      setLastExerciseSets(lastSetsMap || {});
       setSelectedWorkoutId((prev) => prev ?? (wList[0]?.id ?? null));
       setProgressExerciseId((prev) => prev ?? (exList[0]?.id ?? null));
     } catch (err) {
@@ -239,18 +376,63 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
     });
   }, [exercises, exQuery, exMuscle]);
 
+  const buildInitialSetsForExercise = useCallback(
+    (ex: Exercise): DraftExerciseBlock['sets'] => {
+      const prevSets = lastExerciseSets[String(ex.id)];
+      if (prevSets && prevSets.length > 0) {
+        return prevSets.map((ps) => ({
+          weight_kg: String(ps.weight_kg ?? 0),
+          reps: String(ps.reps ?? 10),
+          rpe: ps.rpe !== null && ps.rpe !== undefined ? String(ps.rpe) : '',
+          is_warmup: Boolean(ps.is_warmup),
+          notes: '',
+          completed: false,
+        }));
+      }
+      return [
+        { weight_kg: '40', reps: '10', rpe: '', is_warmup: false, notes: '', completed: false },
+        { weight_kg: '40', reps: '10', rpe: '', is_warmup: false, notes: '', completed: false },
+        { weight_kg: '40', reps: '8', rpe: '', is_warmup: false, notes: '', completed: false },
+      ];
+    },
+    [lastExerciseSets]
+  );
+
   const addExerciseBlock = (ex: Exercise) => {
     setBlocks((prev) => [
       ...prev,
       {
         exercise: ex,
-        sets: [
-          { weight_kg: '40', reps: '10', rpe: '8', is_warmup: false, notes: '' },
-          { weight_kg: '40', reps: '10', rpe: '8.5', is_warmup: false, notes: '' },
-          { weight_kg: '40', reps: '8', rpe: '9', is_warmup: false, notes: '' },
-        ],
+        sets: buildInitialSetsForExercise(ex),
       },
     ]);
+    setExPickerOpen(false);
+    setSelectedExIds([]);
+  };
+
+  const toggleExerciseSelection = (exId: number) => {
+    setSelectedExIds((prev) =>
+      prev.includes(exId) ? prev.filter((id) => id !== exId) : [...prev, exId]
+    );
+  };
+
+  const commitSelectedExercises = () => {
+    if (selectedExIds.length === 0) return;
+    const toAdd: DraftExerciseBlock[] = [];
+    for (const id of selectedExIds) {
+      const ex = exercises.find((e) => e.id === id);
+      if (ex) {
+        toAdd.push({
+          exercise: ex,
+          sets: buildInitialSetsForExercise(ex),
+        });
+      }
+    }
+    if (toAdd.length > 0) {
+      setBlocks((prev) => [...prev, ...toAdd]);
+      onToast('success', `${toAdd.length} hareket idmana eklendi!`);
+    }
+    setSelectedExIds([]);
     setExPickerOpen(false);
   };
 
@@ -333,6 +515,8 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
   };
 
   const resetWorkoutForm = () => {
+    clearSavedWorkoutDraft();
+    setRestRemainingSec(null);
     setEditingWorkoutId(null);
     setWDate(selectedDate || getTodayStr());
     setStartTime(getCurrentTimeStr());
@@ -345,16 +529,7 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
     setCardioRows([]);
   };
 
-  const startEditWorkout = (d: WorkoutDetail) => {
-    setWDate(d.date || selectedDate || getTodayStr());
-    setStartTime(d.start_time || getCurrentTimeStr());
-    setTitle(d.title || 'Antrenman');
-    setDurationMin(d.duration_min || 60);
-    setEnergyScore(d.energy_score || 4);
-    setSleepHours(d.sleep_hours !== null && d.sleep_hours !== undefined ? String(d.sleep_hours) : '');
-    setNotes(d.notes || '');
-
-    // Group existing sets by exercise_id while preserving order
+  const buildDraftBlocksFromDetail = (d: WorkoutDetail): DraftExerciseBlock[] => {
     const grouped = new Map<number, DraftExerciseBlock>();
     for (const s of d.sets || []) {
       const exObj: Exercise =
@@ -370,6 +545,7 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
         rpe: s.rpe !== null && s.rpe !== undefined ? String(s.rpe) : '',
         is_warmup: Boolean(s.is_warmup),
         notes: s.notes || '',
+        completed: false,
       };
       const existing = grouped.get(s.exercise_id);
       if (existing) {
@@ -378,8 +554,19 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
         grouped.set(s.exercise_id, { exercise: exObj, sets: [draftSet] });
       }
     }
-    setBlocks(Array.from(grouped.values()));
+    return Array.from(grouped.values());
+  };
 
+  const cloneWorkoutAsNew = (d: WorkoutDetail) => {
+    setEditingWorkoutId(null);
+    setWDate(getTodayStr());
+    setStartTime(getCurrentTimeStr());
+    setTitle(d.title || 'Antrenman');
+    setDurationMin(d.duration_min || 60);
+    setEnergyScore(4);
+    setSleepHours(d.sleep_hours !== null && d.sleep_hours !== undefined ? String(d.sleep_hours) : '7.5');
+    setNotes('');
+    setBlocks(buildDraftBlocksFromDetail(d));
     setCardioRows(
       (d.cardio || []).map((c) => ({
         cardio_type: c.cardio_type || 'Eğimli Yürüyüş (Incline)',
@@ -390,7 +577,30 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
         notes: c.notes || '',
       }))
     );
+    setView('new');
+    onToast('success', `"${d.title}" bugünün yeni idmanı olarak hazırlandı!`);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
+  const startEditWorkout = (d: WorkoutDetail) => {
+    setWDate(d.date || selectedDate || getTodayStr());
+    setStartTime(d.start_time || getCurrentTimeStr());
+    setTitle(d.title || 'Antrenman');
+    setDurationMin(d.duration_min || 60);
+    setEnergyScore(d.energy_score || 4);
+    setSleepHours(d.sleep_hours !== null && d.sleep_hours !== undefined ? String(d.sleep_hours) : '');
+    setNotes(d.notes || '');
+    setBlocks(buildDraftBlocksFromDetail(d));
+    setCardioRows(
+      (d.cardio || []).map((c) => ({
+        cardio_type: c.cardio_type || 'Eğimli Yürüyüş (Incline)',
+        duration_min: c.duration_min || 20,
+        fasted: Boolean(c.fasted),
+        distance_km: c.distance_km ?? null,
+        kcal_est: c.kcal_est ?? null,
+        notes: c.notes || '',
+      }))
+    );
     setEditingWorkoutId(d.id);
     setView('new');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -441,21 +651,32 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
         setDetail(updated);
         setSelectedWorkoutId(updated.id);
         setEditingWorkoutId(null);
+        setRestRemainingSec(null);
         setBlocks([]);
         setCardioRows([]);
         setNotes('');
-        const wList = await api.getWorkouts(60);
+        const [wList, lastSetsMap] = await Promise.all([
+          api.getWorkouts(60),
+          api.getLastExerciseSets().catch(() => lastExerciseSets),
+        ]);
         setWorkouts(wList);
+        setLastExerciseSets(lastSetsMap || {});
         onToast('success', 'İdman güncellendi!');
         setView('history');
       } else {
         const created = await api.createWorkout(payload);
+        clearSavedWorkoutDraft();
+        setRestRemainingSec(null);
         onToast('success', `"${created.title}" antrenmanı kaydedildi!`);
         setBlocks([]);
         setCardioRows([]);
         setNotes('');
-        const wList = await api.getWorkouts(60);
+        const [wList, lastSetsMap] = await Promise.all([
+          api.getWorkouts(60),
+          api.getLastExerciseSets().catch(() => lastExerciseSets),
+        ]);
         setWorkouts(wList);
+        setLastExerciseSets(lastSetsMap || {});
         setSelectedWorkoutId(created.id);
         setView('history');
       }
@@ -643,6 +864,22 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
             </div>
           )}
 
+          {editingWorkoutId === null && (blocks.length > 0 || cardioRows.length > 0) && (
+            <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 px-4 py-2.5 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-emerald-300">
+                Aktif idman taslağı otomatik korunuyor ({blocks.length} hareket
+                {cardioRows.length > 0 ? ` • ${cardioRows.length} kardiyo` : ''})
+              </span>
+              <button
+                type="button"
+                onClick={resetWorkoutForm}
+                className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-[11px] font-bold shrink-0"
+              >
+                Temizle
+              </button>
+            </div>
+          )}
+
           <div className="card-athletic rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap gap-1.5">
               {TITLE_PRESETS.map((p) => (
@@ -804,27 +1041,69 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                     </button>
                   </div>
 
+                  {/* Hevy / Strong Clean Set Matrix Header */}
+                  <div className="grid grid-cols-12 gap-1.5 px-2 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                    <span className="col-span-2 sm:col-span-1">Set</span>
+                    <span className="col-span-3 sm:col-span-2">Önceki</span>
+                    <span className="col-span-3 sm:col-span-3">kg</span>
+                    <span className="col-span-2 sm:col-span-3">Tekrar</span>
+                    <span className="col-span-2 sm:col-span-3 text-right">✓</span>
+                  </div>
+
                   <div className="space-y-2">
                     {block.sets.map((s, sIdx) => {
                       const currentW = parseFloat(s.weight_kg.replace(',', '.')) || 0;
+                      const prevRef = lastExerciseSets[String(block.exercise.id)]?.[sIdx] || null;
+                      const isDone = Boolean(s.completed);
                       return (
                         <div
                           key={sIdx}
-                          className={`rounded-xl p-2.5 border space-y-2 ${
-                            s.is_warmup
+                          className={`rounded-xl p-2.5 border space-y-2 transition-all duration-150 ${
+                            isDone
+                              ? 'bg-emerald-500/12 border-emerald-500/40'
+                              : s.is_warmup
                               ? 'bg-amber-500/8 border-amber-500/25'
                               : 'bg-zinc-950/70 border-zinc-800/80'
                           }`}
                         >
-                          <div className="grid grid-cols-12 gap-2 items-center">
-                            <div className="col-span-2 sm:col-span-1 flex items-center gap-1">
-                              <span className="text-xs font-extrabold text-zinc-400 tabular-nums">
-                                #{sIdx + 1}
-                              </span>
+                          <div className="grid grid-cols-12 gap-1.5 items-center">
+                            <div className="col-span-2 sm:col-span-1">
+                              <button
+                                type="button"
+                                onClick={() => updateSet(bIdx, sIdx, { is_warmup: !s.is_warmup })}
+                                title="Isınma seti aç/kapat"
+                                className={`w-8 h-8 rounded-lg text-xs font-extrabold tabular-nums border transition-colors ${
+                                  s.is_warmup
+                                    ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                                    : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-100'
+                                }`}
+                              >
+                                {s.is_warmup ? 'W' : sIdx + 1}
+                              </button>
                             </div>
 
-                            <div className="col-span-5 sm:col-span-3">
-                              <label className="text-[10px] text-zinc-500 block">Ağırlık (kg)</label>
+                            <div className="col-span-3 sm:col-span-2">
+                              {prevRef ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateSet(bIdx, sIdx, {
+                                      weight_kg: String(prevRef.weight_kg),
+                                      reps: String(prevRef.reps),
+                                    })
+                                  }
+                                  title="Önceki ağırlık ve tekrarı kopyala"
+                                  className="text-xs font-semibold text-zinc-500 hover:text-emerald-300 tabular-nums transition-colors"
+                                >
+                                  {fmtNum(prevRef.weight_kg, prevRef.weight_kg % 1 === 0 ? 0 : 1)}×
+                                  {prevRef.reps}
+                                </button>
+                              ) : (
+                                <span className="text-xs text-zinc-600">—</span>
+                              )}
+                            </div>
+
+                            <div className="col-span-3 sm:col-span-3">
                               <NumericInput
                                 allowDecimal
                                 min={0}
@@ -834,12 +1113,11 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                                   updateSet(bIdx, sIdx, { weight_kg: v === null ? '' : String(v) })
                                 }
                                 placeholder="40"
-                                className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-sm font-extrabold text-emerald-300 tabular-nums"
+                                className="w-full rounded-xl bg-zinc-900 border border-zinc-700 px-2.5 py-2 text-sm font-extrabold text-emerald-300 tabular-nums text-center"
                               />
                             </div>
 
-                            <div className="col-span-3 sm:col-span-2">
-                              <label className="text-[10px] text-zinc-500 block">Tekrar</label>
+                            <div className="col-span-2 sm:col-span-3">
                               <NumericInput
                                 min={1}
                                 max={100}
@@ -848,12 +1126,55 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                                   updateSet(bIdx, sIdx, { reps: v === null ? '' : String(v) })
                                 }
                                 placeholder="10"
-                                className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-2.5 py-1.5 text-sm font-extrabold text-zinc-100 tabular-nums"
+                                className="w-full rounded-xl bg-zinc-900 border border-zinc-700 px-2 py-2 text-sm font-extrabold text-zinc-100 tabular-nums text-center"
                               />
                             </div>
 
-                            <div className="col-span-2 sm:col-span-2">
-                              <label className="text-[10px] text-zinc-500 block">RPE</label>
+                            <div className="col-span-2 sm:col-span-3 flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextDone = !isDone;
+                                  updateSet(bIdx, sIdx, { completed: nextDone });
+                                  if (nextDone) {
+                                    setRestRemainingSec(restPresetSec);
+                                  }
+                                }}
+                                aria-label={`Set ${sIdx + 1} tamamlandı`}
+                                className={`w-9 h-9 rounded-xl flex items-center justify-center border transition-all duration-150 active:scale-90 ${
+                                  isDone
+                                    ? 'bg-emerald-500 border-emerald-400 text-zinc-950 shadow-sm'
+                                    : 'bg-zinc-900 border-zinc-700 text-zinc-400 hover:border-emerald-500/50 hover:text-emerald-300'
+                                }`}
+                              >
+                                <Check className="w-4 h-4 stroke-[2.5]" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Compact secondary controls: micro-plates, RPE, notes, delete */}
+                          <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {[-2.5, -1.25, +1.25, +2.5].map((delta) => (
+                                <button
+                                  key={delta}
+                                  type="button"
+                                  onClick={() =>
+                                    updateSet(bIdx, sIdx, {
+                                      weight_kg: String(
+                                        Math.max(0, Math.round((currentW + delta) * 100) / 100)
+                                      ),
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[10px] font-bold tabular-nums text-zinc-300"
+                                >
+                                  {delta > 0 ? `+${delta}` : delta}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] text-zinc-500">RPE</span>
                               <NumericInput
                                 allowDecimal
                                 min={5}
@@ -863,58 +1184,17 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                                 onValueChange={(v) =>
                                   updateSet(bIdx, sIdx, { rpe: v === null ? '' : String(v) })
                                 }
-                                className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1.5 text-xs text-zinc-200 tabular-nums"
-                              />
-                            </div>
-
-                            <div className="col-span-12 sm:col-span-4 flex items-center justify-between sm:justify-end gap-1.5 pt-1 sm:pt-4">
-                              <button
-                                type="button"
-                                onClick={() => updateSet(bIdx, sIdx, { is_warmup: !s.is_warmup })}
-                                className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
-                                  s.is_warmup
-                                    ? 'bg-amber-400 text-zinc-950 border-amber-300'
-                                    : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-                                }`}
-                              >
-                                Isınma
-                              </button>
-                              <input
-                                type="text"
-                                placeholder="Set notu"
-                                value={s.notes}
-                                onChange={(e) => updateSet(bIdx, sIdx, { notes: e.target.value })}
-                                className="flex-1 sm:w-24 rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1 text-xs text-zinc-200"
+                                className="w-12 rounded-lg bg-zinc-900 border border-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-200 tabular-nums text-center"
                               />
                               <button
                                 type="button"
                                 onClick={() => removeSetFromBlock(bIdx, sIdx)}
                                 className="p-1 text-zinc-500 hover:text-rose-400"
+                                title="Seti sil"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
                             </div>
-                          </div>
-
-                          {/* Micro-plate steppers (0.5 / 1.25 / 2.5 kg) */}
-                          <div className="flex items-center gap-1 flex-wrap pl-1">
-                            <span className="text-[10px] text-zinc-500 mr-1">Hızlı kg:</span>
-                            {[-2.5, -1.25, +0.5, +1.25, +2.5].map((delta) => (
-                              <button
-                                key={delta}
-                                type="button"
-                                onClick={() =>
-                                  updateSet(bIdx, sIdx, {
-                                    weight_kg: String(
-                                      Math.max(0, Math.round((currentW + delta) * 100) / 100)
-                                    ),
-                                  })
-                                }
-                                className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[10px] font-bold tabular-nums text-zinc-300"
-                              >
-                                {delta > 0 ? `+${delta}` : delta}
-                              </button>
-                            ))}
                           </div>
                         </div>
                       );
@@ -1168,7 +1448,16 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                         {detail.sleep_hours ? ` • Uyku ${detail.sleep_hours}s` : ''}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => cloneWorkoutAsNew(detail)}
+                        className="px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                        title="Bu idmandaki hareket ve ağırlıkları bugünün yeni idmanı olarak kopyala"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Tekrarla
+                      </button>
                       <button
                         type="button"
                         onClick={() => startEditWorkout(detail)}
@@ -1607,24 +1896,55 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                   Eşleşen hareket bulunamadı. Aşağıdan kendi hareketini ekleyebilirsin.
                 </p>
               ) : (
-                filteredExercises.map((ex) => (
-                  <button
-                    key={ex.id}
-                    type="button"
-                    onClick={() => addExerciseBlock(ex)}
-                    className="w-full flex items-center justify-between p-3 rounded-xl bg-zinc-900/90 hover:bg-emerald-500/15 border border-zinc-800 hover:border-emerald-500/40 text-left transition-colors"
-                  >
-                    <div>
-                      <p className="text-sm font-bold text-zinc-100">{ex.name}</p>
-                      <p className="text-[11px] text-zinc-400">
-                        {ex.muscle_group} • {ex.equipment}
-                      </p>
-                    </div>
-                    <Plus className="w-4 h-4 text-emerald-400 shrink-0" />
-                  </button>
-                ))
+                filteredExercises.map((ex) => {
+                  const selIdx = selectedExIds.indexOf(ex.id);
+                  const isSelected = selIdx >= 0;
+                  const prevSets = lastExerciseSets[String(ex.id)];
+                  return (
+                    <button
+                      key={ex.id}
+                      type="button"
+                      onClick={() => toggleExerciseSelection(ex.id)}
+                      className={`w-full flex items-center justify-between p-3 rounded-xl border text-left transition-all duration-150 ${
+                        isSelected
+                          ? 'bg-emerald-500/15 border-emerald-500/50'
+                          : 'bg-zinc-900/90 hover:bg-emerald-500/10 border-zinc-800 hover:border-emerald-500/35'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 pr-2">
+                        <p className="text-sm font-bold text-zinc-100 truncate">{ex.name}</p>
+                        <p className="text-[11px] text-zinc-400 truncate">
+                          {ex.muscle_group} • {ex.equipment}
+                          {prevSets && prevSets.length > 0
+                            ? ` • Son: ${fmtNum(prevSets[0].weight_kg, prevSets[0].weight_kg % 1 === 0 ? 0 : 1)}kg×${prevSets[0].reps}`
+                            : ''}
+                        </p>
+                      </div>
+                      <span
+                        className={`w-6 h-6 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 border transition-colors ${
+                          isSelected
+                            ? 'bg-emerald-500 border-emerald-400 text-zinc-950'
+                            : 'bg-zinc-950 border-zinc-700 text-zinc-500'
+                        }`}
+                      >
+                        {isSelected ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : <Plus className="w-3.5 h-3.5" />}
+                      </span>
+                    </button>
+                  );
+                })
               )}
             </div>
+
+            {selectedExIds.length > 0 && (
+              <button
+                type="button"
+                onClick={commitSelectedExercises}
+                className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg transition-all active:scale-[0.98]"
+              >
+                <Check className="w-4 h-4 stroke-[2.5]" />
+                {selectedExIds.length} Hareketi İdmana Ekle
+              </button>
+            )}
 
             {/* Inline Create Custom Exercise (with Equipment field!) */}
             <form
@@ -1667,6 +1987,71 @@ export const WorkoutPage: React.FC<WorkoutPageProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Rest Timer Bar (auto-starts on set ✓) */}
+      {restRemainingSec !== null && (
+        <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-4 right-4 lg:left-auto lg:right-6 lg:w-96 z-40 rounded-2xl bg-[#121216] border border-emerald-500/45 shadow-2xl p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Timer className="w-4 h-4 text-emerald-400" />
+              <span className="text-xs font-bold text-zinc-200">
+                {restRemainingSec === 0 ? 'Dinlenme Bitti! Sıradaki Set' : 'Dinlenme Sayacı'}
+              </span>
+            </div>
+            <span className="text-lg font-extrabold font-mono text-emerald-300 tabular-nums">
+              {Math.floor(restRemainingSec / 60)}:
+              {String(restRemainingSec % 60).padStart(2, '0')}
+            </span>
+          </div>
+
+          <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+            <div
+              className="h-full bg-emerald-400 transition-all duration-300"
+              style={{
+                width: `${Math.min(100, Math.round((restRemainingSec / Math.max(1, restPresetSec)) * 100))}%`,
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1">
+              {[60, 90, 120].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => {
+                    setRestPresetSec(sec);
+                    setRestRemainingSec(sec);
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                    restPresetSec === sec
+                      ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                      : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                  }`}
+                >
+                  {sec}s
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setRestRemainingSec((prev) => (prev ?? 0) + 15)}
+                className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 text-[11px] font-bold"
+              >
+                +15s
+              </button>
+              <button
+                type="button"
+                onClick={() => setRestRemainingSec(null)}
+                className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-300 text-[11px] font-bold"
+              >
+                Geç
+              </button>
+            </div>
           </div>
         </div>
       )}
