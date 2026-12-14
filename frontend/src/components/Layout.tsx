@@ -148,8 +148,8 @@ export const Layout: React.FC<LayoutProps> = ({
 
   return (
     <div
-      className={`min-h-[100dvh] bg-[#09090b] text-zinc-100 flex ${
-        isChatTab ? 'h-[100dvh] overflow-hidden' : ''
+      className={`min-h-[100svh] bg-[#09090b] text-zinc-100 flex overflow-x-clip w-full max-w-full ${
+        isChatTab ? 'h-[100svh] overflow-hidden' : ''
       }`}
     >
       {/* Desktop Left Sidebar */}
@@ -328,12 +328,12 @@ export const Layout: React.FC<LayoutProps> = ({
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 lg:pl-64 flex flex-col min-w-0 ${
-          isChatTab ? 'h-[100dvh] overflow-hidden' : ''
+        className={`flex-1 lg:pl-64 flex flex-col min-w-0 max-w-full overflow-x-clip ${
+          isChatTab ? 'h-[100svh] overflow-hidden' : ''
         }`}
       >
-        {/* Mobile Top Bar (iPhone 17 Dynamic Island Safe-Area aware) */}
-        <header className="lg:hidden sticky top-0 z-30 shrink-0 bg-[#09090b]/85 backdrop-blur-xl border-b border-zinc-800/70 safe-top-bar">
+        {/* Mobile Top Bar (Fixed, rock-solid on iOS Safari) */}
+        <header className="lg:hidden fixed top-0 inset-x-0 z-30 bg-[#09090b]/95 backdrop-blur-md border-b border-zinc-800/70 safe-top-bar">
           <div className="px-4 h-13 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
@@ -375,7 +375,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 onClick={onToggleTheme}
                 aria-label={theme === 'light' ? 'Yumuşak Gece temasına geç' : 'Ferah Açık temaya geç'}
                 title={theme === 'light' ? 'Yumuşak Gece' : 'Ferah Açık'}
-                className="p-2 rounded-lg bg-zinc-900/90 border border-zinc-800 text-zinc-300 hover:text-zinc-100 transition-all duration-200 active:scale-[0.98]"
+                className="p-2 rounded-lg bg-zinc-900/90 border border-zinc-800 text-zinc-300 hover:text-zinc-100 transition-opacity active:opacity-75"
               >
                 {theme === 'light' ? (
                   <Moon className="w-3.5 h-3.5 text-cyan-400" />
@@ -385,7 +385,7 @@ export const Layout: React.FC<LayoutProps> = ({
               </button>
               <button
                 onClick={onOpenCravingRescue}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold active:scale-[0.98] transition-all duration-200"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold transition-opacity active:opacity-75"
                 title="Acil Açlık Kriz Modu"
               >
                 <Zap className="w-3.5 h-3.5" />
@@ -393,7 +393,7 @@ export const Layout: React.FC<LayoutProps> = ({
               </button>
               <button
                 onClick={() => setMoreOpen(true)}
-                className={`p-2 rounded-lg border transition-colors ${
+                className={`p-2 rounded-lg border transition-opacity active:opacity-75 ${
                   isMoreActive
                     ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                     : 'bg-zinc-900/90 border-zinc-800 text-zinc-300'
@@ -410,8 +410,8 @@ export const Layout: React.FC<LayoutProps> = ({
         <main
           className={
             isChatTab
-              ? 'flex-1 min-h-0 w-full max-w-6xl mx-auto px-2.5 sm:px-6 lg:px-8 pt-2 sm:pt-4 pb-[calc(4.4rem+env(safe-area-inset-bottom,0px))] lg:pb-4 flex flex-col overflow-hidden'
-              : 'flex-1 w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-6 safe-pb-nav lg:pb-10'
+              ? 'flex-1 min-h-0 w-full max-w-6xl mx-auto px-2.5 sm:px-6 lg:px-8 pt-[calc(3.5rem+env(safe-area-inset-top,0px))] lg:pt-4 pb-[calc(4.4rem+env(safe-area-inset-bottom,0px))] lg:pb-4 flex flex-col overflow-hidden'
+              : 'flex-1 w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-[calc(4rem+env(safe-area-inset-top,0px))] lg:pt-6 pb-4 safe-pb-nav lg:pb-10 overflow-x-clip'
           }
         >
           {children}
@@ -419,7 +419,7 @@ export const Layout: React.FC<LayoutProps> = ({
       </div>
 
       {/* Mobile Bottom Tab Bar (5 Main Tabs + "Daha" Drawer Trigger) */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0b0b0e]/92 backdrop-blur-2xl border-t border-zinc-800/80 safe-bottom">
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#09090b]/95 backdrop-blur-md border-t border-zinc-800/80 safe-bottom">
         <div className="grid grid-cols-6 max-w-lg mx-auto px-1 pt-1.5">
           {MOBILE_PRIMARY_TABS.map((tabId) => {
             const item = ALL_NAV_ITEMS.find((i) => i.id === tabId)!;
@@ -429,7 +429,7 @@ export const Layout: React.FC<LayoutProps> = ({
               <button
                 key={tabId}
                 onClick={() => handleSelect(tabId)}
-                className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-all active:scale-95 ${
+                className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-opacity active:opacity-75 ${
                   active ? 'text-emerald-400' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -449,7 +449,7 @@ export const Layout: React.FC<LayoutProps> = ({
 
           <button
             onClick={() => setMoreOpen((v) => !v)}
-            className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-all active:scale-95 ${
+            className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-opacity active:opacity-75 ${
               isMoreActive || moreOpen ? 'text-emerald-400' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >

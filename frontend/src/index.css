@@ -28,14 +28,24 @@
   }
 
   html,
+  body,
+  #root {
+    overflow-x: clip;
+    max-width: 100%;
+    width: 100%;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  html,
   body {
     background-color: var(--bg-app);
     color: var(--text-primary);
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
-    overscroll-behavior-y: none;
+    overscroll-behavior-x: none;
+    overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
-    transition: background-color 200ms ease, color 200ms ease;
   }
 
   input,
@@ -81,7 +91,6 @@
   background: #ffffff;
   border: 1px solid rgba(15, 23, 42, 0.08);
   box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
-  transition: background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
 }
 
 .card-glass {

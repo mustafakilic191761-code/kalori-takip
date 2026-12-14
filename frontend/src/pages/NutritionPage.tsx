@@ -494,7 +494,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
   const displayRemaining = dayData?.remaining_all ?? dayData?.remaining;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 min-w-0 overflow-x-clip">
       {/* Header & Sub-tab Switcher */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -847,7 +847,7 @@ export const NutritionPage: React.FC<NutritionPageProps> = ({
                   <div
                     key={food.id}
                     onClick={() => setSelectedFood(food)}
-                    className="card-athletic rounded-2xl p-3.5 hover:border-emerald-500/40 transition-all cursor-pointer group active:scale-[0.995]"
+                    className="card-athletic rounded-2xl p-3.5 hover:border-emerald-500/40 transition-colors cursor-pointer group active:opacity-80"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">

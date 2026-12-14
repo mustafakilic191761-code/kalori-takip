@@ -822,9 +822,12 @@ def test_wave5b_ai_provider_precedence_and_test_connection_key_isolation(
     assert tc_leak["ok"] is False
     assert "boş" in tc_leak["message"].lower()
 
-    # 3. Admin explicitly switches provider to ollama -> DB choice WINS over env AI_PROVIDER=gemini!
+    # 3. Admin explicitly switches provider to openai_compat -> DB choice WINS over env AI_PROVIDER=gemini!
+    #    (While switching to ollama in cloud mode with GEMINI_API_KEY is auto-guarded back to gemini.)
+    s_oai = raw_client.put("/api/ai/settings", headers=hdr_a, json={"provider": "openai_compat"}).json()
+    assert s_oai["provider"] == "openai_compat"
     s_oll = raw_client.put("/api/ai/settings", headers=hdr_a, json={"provider": "ollama"}).json()
-    assert s_oll["provider"] == "ollama"
+    assert s_oll["provider"] == "gemini"
 
     # 4. Admin saves DB key -> has_db_api_key=True; clears DB key -> has_db_api_key=False
     s_dbk = raw_client.put(

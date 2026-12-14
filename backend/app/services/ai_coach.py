@@ -24,6 +24,7 @@ from app.config import (
     get_env_openrouter_key,
     get_env_openrouter_model,
     get_lora_export_path,
+    is_cloud_mode,
 )
 from app.db import get_conn
 from app.services.auth_service import (
@@ -196,6 +197,31 @@ def get_effective_server_ai_settings(conn: Any) -> dict[str, Any]:
                 eff["api_key"] = env_or_key
             if not (eff.get("api_model") or "").strip():
                 eff["api_model"] = env_or_model
+
+    if is_cloud_mode() and eff["provider"] == "ollama" and (env_gem_key or env_groq_key or env_or_key):
+        # Cloud ortamında localhost Ollama erişilemez; tanımlı cloud sağlayıcıya otomatik geç.
+        cloud_candidates: list[tuple[str, str, str]] = []
+        if env_provider == "gemini" and env_gem_key:
+            cloud_candidates.append(("gemini", env_gem_key, env_gem_model))
+        elif env_provider == "groq" and env_groq_key:
+            cloud_candidates.append(("groq", env_groq_key, env_groq_model))
+        elif env_provider == "openrouter" and env_or_key:
+            cloud_candidates.append(("openrouter", env_or_key, env_or_model))
+
+        for cand_prov, cand_key, cand_model in (
+            ("gemini", env_gem_key, env_gem_model),
+            ("groq", env_groq_key, env_groq_model),
+            ("openrouter", env_or_key, env_or_model),
+        ):
+            if cand_key and all(c[0] != cand_prov for c in cloud_candidates):
+                cloud_candidates.append((cand_prov, cand_key, cand_model))
+
+        if cloud_candidates:
+            chosen_prov, chosen_key, chosen_model = cloud_candidates[0]
+            eff["provider"] = chosen_prov
+            eff["api_key"] = chosen_key
+            if not (eff.get("api_model") or "").strip():
+                eff["api_model"] = chosen_model
 
     return eff
 
@@ -691,6 +717,28 @@ def build_live_user_context(
         "end_date": today,
     }
 
+    start_14d = (date.today() - timedelta(days=13)).isoformat()
+    freq_food_rows = conn.execute(
+        """
+        SELECT food_name, COUNT(*) AS cnt
+        FROM nutrition_entries
+        WHERE user_id = ?
+          AND status = 'eaten'
+          AND date >= ?
+          AND date <= ?
+          AND COALESCE(TRIM(food_name), '') != ''
+        GROUP BY food_name
+        ORDER BY cnt DESC, MAX(id) DESC
+        LIMIT 6
+        """,
+        (user_id, start_14d, today),
+    ).fetchall()
+    frequent_foods = [
+        str(r["food_name"]).strip()
+        for r in freq_food_rows
+        if (r["food_name"] or "").strip()
+    ]
+
     lines: list[str] = []
     lines.append(
         f"KULLANICI PROFİLİ: {profile['name']} | {profile['age']} yaş, {profile['gender']}, "
@@ -801,6 +849,9 @@ def build_live_user_context(
             f"Hareketler: {comp_str}."
         )
 
+    if frequent_foods:
+        lines.append(f"SIK YEDİĞİ BESİNLER (son 14 gün): {', '.join(frequent_foods)}.")
+
     if memories:
         mem_str = " | ".join(f"[{m['category']}] {m['fact']}" for m in memories[:12])
         lines.append(f"KALICI HAFIZA (Kullanıcı hakkında hatırladıkların): {mem_str}")
@@ -819,6 +870,7 @@ def build_live_user_context(
         "today": day_today,
         "yesterday": day_yesterday,
         "last_7d_nutrition": last_7d_nutrition,
+        "frequent_foods": frequent_foods,
         "weight": weight,
         "recent_workouts": recent_workouts,
         "focused_workout": focused_workout,
@@ -1401,6 +1453,69 @@ def get_positive_few_shot_examples(
     return examples
 
 
+_COACH_NAME_PHRASES: tuple[str, ...] = (
+    "agirsaglam",
+    "furkan kaya",
+    "ege fitness",
+    "guray aydin",
+    "dr guray",
+    "berkay turkkan",
+    "savas cebeci",
+    "gokalaf",
+    "serdar aktolga",
+    "tuna tavus",
+    "cenk kocak",
+    "baris okan",
+    "belovacikli",
+    "sahan yagci",
+    "sahan aydin",
+    "tunahan guler",
+)
+
+_COACH_EXPLICIT_RE = re.compile(
+    r"\b("
+    r"koc|koclar|koclarin|kocun|influencer|felsefe|felsefesi|ekol|ekolu|ekoller|"
+    r"gorus|gorusu|gorusleri|karsilastir|karsilastirma|"
+    r"guray|berkay|cebeci|aktolga|kocak|tunahan"
+    r")\b"
+)
+
+_COACH_OPINION_PHRASES: tuple[str, ...] = (
+    "kim ne diyor",
+    "ne diyor",
+    "hakkinda ne",
+)
+
+NATURAL_NON_CONDITIONING_RULE = (
+    "DOĞALLIK & ŞARTLANMAMA KURALI: Aşağıdaki bilimsel bilgi bankası (RAG) yalnızca arka plan referansıdır. "
+    "Kullanıcı açıkça bilimsel mekanizma, makale veya çalışma sormadıkça literatür/ISSN/çalışma adı dökme. "
+    "Kullanıcı özellikle sormadıkça hiçbir koç veya influencer adı anma. "
+    "Her cevaba robotik şablon başlıklar ya da zorunlu kreatin/su/koç hatırlatmaları ekleme; "
+    "insan gibi doğal, doğrudan soruya odaklı ve pratik konuş."
+)
+
+MEAL_SUGGESTION_RULE = (
+    "ÖĞÜN ÖNERİSİ KURALI: Kullanıcı yemek veya öğün önerisi istediğinde sadece 'tavuk göğsü + pilav' klişesine saplanma. "
+    "Kullanıcının kalan kalori ve P/K/Y makrolarına uyan, Türkiye'de kolay bulunan, lezzetli ve çeşitli 3 farklı pratik alternatif sun: "
+    "(1) Evde hızlı (10 dk), (2) Dışarıdan / esnaf lokantası / marketten pratik, (3) Alternatif / hafif seçenek. "
+    "Her seçenekte net gramaj veya porsiyon ile yaklaşık kcal ve P/K/Y dağılımını yaz."
+)
+
+
+def _should_include_coach_refs(message_text: str) -> bool:
+    """Return True ONLY when user explicitly mentions a coach/influencer or asks for coach opinions."""
+    q = normalize_tr(message_text or "")
+    if not q:
+        return False
+    if any(p in q for p in _COACH_NAME_PHRASES):
+        return True
+    if any(p in q for p in _COACH_OPINION_PHRASES):
+        return True
+    if _COACH_EXPLICIT_RE.search(q):
+        return True
+    return False
+
+
 def _compose_system_prompt(
     live_ctx: dict[str, Any],
     settings: dict[str, Any],
@@ -1424,6 +1539,8 @@ def _compose_system_prompt(
             "açıklamalarla cevap ver. Tüm cümleleri her zaman eksiksiz ve tam bitir."
         ),
         tone_instr,
+        NATURAL_NON_CONDITIONING_RULE,
+        MEAL_SUGGESTION_RULE,
     ]
     if persona_extra:
         parts.append(f"EK KİŞİLİK NOTU: {persona_extra}")
@@ -1578,7 +1695,11 @@ def send_chat_message(user: dict[str, Any], payload: dict[str, Any]) -> dict[str
 
         memory_updates = extract_and_save_memories(conn, user_id, message_text)
         rag_docs = search_knowledge(conn, message_text, limit=3)
-        coach_refs = find_relevant_coach_refs(conn, message_text, limit=3)
+        coach_refs = (
+            find_relevant_coach_refs(conn, message_text, limit=3)
+            if _should_include_coach_refs(message_text)
+            else []
+        )
         live_ctx = build_live_user_context(conn, user_id, workout_id=workout_id)
         few_shot_examples = get_positive_few_shot_examples(conn, user_id, limit=3)
 

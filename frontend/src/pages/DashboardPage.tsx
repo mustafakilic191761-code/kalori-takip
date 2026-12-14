@@ -211,7 +211,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const stepPct = Math.min(100, Math.round((steps / Math.max(1, stepTarget)) * 100));
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0 overflow-x-clip">
       {/* Top Bar: Date Switcher & Quick Hero Actions */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -351,19 +351,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div className="grid grid-cols-3 gap-1.5">
                 <button
                   onClick={() => updateMetric((cur) => ({ water_ml: Math.max(0, (cur.water_ml || 0) - 250) }))}
-                  className="py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-400 active:scale-95"
+                  className="py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-400 active:opacity-75"
                 >
                   -250
                 </button>
                 <button
                   onClick={() => updateMetric((cur) => ({ water_ml: (cur.water_ml || 0) + 250 }))}
-                  className="py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-xs font-bold text-cyan-300 active:scale-95"
+                  className="py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-xs font-bold text-cyan-300 active:opacity-75"
                 >
                   +250 ml
                 </button>
                 <button
                   onClick={() => updateMetric((cur) => ({ water_ml: (cur.water_ml || 0) + 500 }))}
-                  className="py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-xs font-bold text-cyan-200 active:scale-95"
+                  className="py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-xs font-bold text-cyan-200 active:opacity-75"
                 >
                   +500 ml
                 </button>
@@ -414,7 +414,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   onClick={() =>
                     updateMetric((cur) => ({ steps: Math.min(100000, (cur.steps || 0) + 1000) }))
                   }
-                  className="py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-bold text-emerald-300 active:scale-95"
+                  className="py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-bold text-emerald-300 active:opacity-75"
                 >
                   +1.000 adım
                 </button>
@@ -422,7 +422,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   onClick={() =>
                     updateMetric((cur) => ({ steps: Math.min(100000, (cur.steps || 0) + 2500) }))
                   }
-                  className="py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 active:scale-95"
+                  className="py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 active:opacity-75"
                 >
                   +2.500 adım
                 </button>
@@ -622,7 +622,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                 <div className="flex items-start gap-2.5 min-w-0 flex-1">
                                   <button
                                     onClick={() => handleToggleEaten(entry)}
-                                    className={`mt-0.5 shrink-0 px-2 py-1 rounded-lg text-[11px] font-bold border transition-all active:scale-95 flex items-center gap-1 ${
+                                    className={`mt-0.5 shrink-0 px-2 py-1 rounded-lg text-[11px] font-bold border transition-all active:opacity-75 flex items-center gap-1 ${
                                       isEaten
                                         ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
                                         : 'bg-zinc-950 text-zinc-300 border-zinc-700 hover:border-emerald-500/60 hover:text-emerald-300'

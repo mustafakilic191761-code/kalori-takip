@@ -35,11 +35,11 @@ def test_chat_memory_offline_fallback_feedback_and_lora_export(
         },
     )
 
-    # Send message that triggers BOTH RAG (fasted cardio) and auto-memory extraction!
+    # Send message that triggers RAG (fasted cardio), explicit coach_refs, and auto-memory extraction!
     resp = client.post(
         "/api/chat/send",
         json={
-            "message": "Sabah aç karnına kardiyo yapmayı seviyorum, su tutumuna da çok hassasım. Aç kardiyo kas kaybı yapar mı?",
+            "message": "Sabah aç karnına kardiyo yapmayı seviyorum, su tutumuna da çok hassasım. Aç kardiyo kas kaybı yapar mı, Türk koçlar bu konuda ne diyor?",
             "use_web_search": False,
             "context_mode": "general",
         },
