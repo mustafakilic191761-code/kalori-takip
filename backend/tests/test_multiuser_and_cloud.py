@@ -82,7 +82,6 @@ def test_unauthenticated_blocked_and_public_endpoints(raw_client: TestClient) ->
         "/api/weight",
         "/api/exercises",
         "/api/workouts",
-        "/api/coaches",
         "/api/chat/sessions",
         "/api/memory",
         "/api/ai/settings",

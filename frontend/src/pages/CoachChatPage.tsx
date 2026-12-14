@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BookOpen,
   Bot,
   Brain,
   Globe,
@@ -13,7 +12,6 @@ import {
   ThumbsDown,
   ThumbsUp,
   Trash2,
-  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -21,7 +19,6 @@ import type {
   AuthUser,
   ChatMessage,
   ChatSession,
-  ChatSource,
   HealthResponse,
 } from '../types/api';
 import { ApiError, api } from '../lib/api';
@@ -45,20 +42,11 @@ interface CoachChatPageProps {
 }
 
 const QUICK_CHIPS = [
-  'Sabah aç karnına kardiyoya gitsem?',
-  'Yeşil çay mı siyah çay mı?',
-  '180 kcal kaldı yarına aktarayım mı?',
-  'Dün kaçırdım bugün ne yapayım?',
-  'Neden bu kadar su tutuyorum?',
+  'Akşam kalan kalorime göre 3 pratik yemek öner',
+  'Bugünkü idmanım nasıldı?',
+  'Şimdi öğün yedim, hangi takviyeyi alayım?',
+  'Kilo durumum nasıl gidiyor?',
 ];
-
-function sourceLabel(src: string | ChatSource): { label: string; url?: string } {
-  if (typeof src === 'string') return { label: src };
-  return {
-    label: src.title || src.coach_name || src.name || src.source || 'Kaynak',
-    url: src.url,
-  };
-}
 
 export const CoachChatPage: React.FC<CoachChatPageProps> = ({
   user,
@@ -451,8 +439,8 @@ export const CoachChatPage: React.FC<CoachChatPageProps> = ({
                     Kişisel AI Koçun Hazır
                   </h2>
                   <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                    Bugünkü ve dünkü beslenmeni, 7-14 günlük tartı trendini, son antrenmanlarını,
-                    kalıcı hafızanı ve 12 Türk koçun yaklaşımlarını bilerek yanıt verir.
+                    Bugünkü beslenmeni, tartı trendini, antrenmanlarını ve hedeflerini bilerek sana
+                    özel, sade ve pratik yanıt verir.
                   </p>
                 </div>
                 <div className="flex flex-wrap justify-center gap-2 pt-1">
@@ -499,65 +487,9 @@ export const CoachChatPage: React.FC<CoachChatPageProps> = ({
                         </>
                       )}
 
-                      {/* Sources & Memory Update Badges (Assistant only) */}
+                      {/* Memory Update Badges (Assistant only) */}
                       {!isUser && (
                         <div className="space-y-2 pt-1">
-                          {((msg.rag_sources && msg.rag_sources.length > 0) ||
-                            (msg.coach_refs && msg.coach_refs.length > 0) ||
-                            (msg.web_sources && msg.web_sources.length > 0)) && (
-                            <div className="flex flex-wrap gap-1.5">
-                              {(msg.rag_sources || []).map((s, i) => {
-                                const info = sourceLabel(s);
-                                return (
-                                  <span
-                                    key={`rag-${i}`}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/25 text-[10px] font-semibold text-emerald-300"
-                                  >
-                                    <BookOpen className="w-2.5 h-2.5" /> RAG: {info.label}
-                                  </span>
-                                );
-                              })}
-                              {(msg.coach_refs || []).map((s, i) => {
-                                const info = sourceLabel(s);
-                                return (
-                                  <span
-                                    key={`coach-${i}`}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/12 border border-amber-500/25 text-[10px] font-semibold text-amber-300"
-                                  >
-                                    <Users className="w-2.5 h-2.5" /> Koç: {info.label}
-                                  </span>
-                                );
-                              })}
-                              {(msg.web_sources || []).map((s, i) => {
-                                const info = sourceLabel(s);
-                                return info.url ? (
-                                  <a
-                                    key={`web-${i}`}
-                                    href={info.url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/12 border border-cyan-500/30 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/20"
-                                  >
-                                    <Globe className="w-2.5 h-2.5" /> Web: {info.label}
-                                  </a>
-                                ) : (
-                                  <span
-                                    key={`web-${i}`}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/12 border border-cyan-500/25 text-[10px] font-semibold text-cyan-300"
-                                  >
-                                    <Globe className="w-2.5 h-2.5" /> Web: {info.label}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                          {msg.web_search_error && (
-                            <p className="text-[10px] text-amber-300/90">
-                              🌐 Web tarama notu: {msg.web_search_error}
-                            </p>
-                          )}
-
                           {msg.memory_updates && msg.memory_updates.length > 0 && (
                             <div className="flex flex-wrap gap-1.5">
                               {msg.memory_updates.map((m, i) => (

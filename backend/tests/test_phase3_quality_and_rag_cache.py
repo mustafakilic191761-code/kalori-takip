@@ -305,9 +305,9 @@ def test_cloud_temperature_max_tokens_and_truncation_limits(
     user = _get_admin_user()
     uid = int(user["id"])
 
-    # 1. Verify _compose_system_prompt removes rigid "150-220 kelime" and expands RAG/coach truncation
-    long_rag = "R" * 1450 + "END_RAG"
-    long_coach = "C" * 560 + "END_COACH"
+    # 1. Verify _compose_system_prompt removes rigid "150-220 kelime", trims RAG to 400 chars, and omits coach_refs
+    long_rag = "R" * 350 + "KEEP_RAG" + "X" * 300 + "DROPPED_RAG"
+    long_coach = "C" * 100 + "END_COACH"
     with get_conn() as conn:
         live_ctx = build_live_user_context(conn, uid)
 
@@ -337,8 +337,9 @@ def test_cloud_temperature_max_tokens_and_truncation_limits(
         context_mode="general",
     )
     assert "150-220 kelime" not in sys_prompt
-    assert "END_RAG" in sys_prompt  # > 500 chars preserved up to 1500
-    assert "END_COACH" in sys_prompt  # > 220 chars preserved up to 600
+    assert "KEEP_RAG" in sys_prompt
+    assert "DROPPED_RAG" not in sys_prompt
+    assert "END_COACH" not in sys_prompt
 
     # 2. Verify cloud temperature (0.60 default vs custom admin vs override vs Ollama 0.35)
     #    and max_tokens / maxOutputTokens >= 1400 for both Groq and Gemini

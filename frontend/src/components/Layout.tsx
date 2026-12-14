@@ -15,7 +15,6 @@ import {
   Sparkles,
   Sun,
   User as UserIcon,
-  Users,
   Utensils,
   X,
   Zap,
@@ -31,7 +30,6 @@ export type NavTab =
   | 'workout'
   | 'weight'
   | 'supplements'
-  | 'coaches'
   | 'chat'
   | 'settings';
 
@@ -63,13 +61,12 @@ const ALL_NAV_ITEMS: NavItem[] = [
   { id: 'workout', label: 'Antrenman', shortLabel: 'İdman', icon: Dumbbell },
   { id: 'weight', label: 'Kilo & Trend', shortLabel: 'Kilo', icon: Scale },
   { id: 'supplements', label: 'Takviye & Vitamin', shortLabel: 'Takviye', icon: Pill, accent: 'text-cyan-400' },
-  { id: 'coaches', label: 'Türk Koçlar', shortLabel: 'Koçlar', icon: Users },
   { id: 'chat', label: 'AI Koç Sohbet', shortLabel: 'AI Koç', icon: Bot, accent: 'text-emerald-400' },
   { id: 'settings', label: 'Ayarlar & Yedek', shortLabel: 'Ayarlar', icon: Settings },
 ];
 
 const MOBILE_PRIMARY_TABS: NavTab[] = ['dashboard', 'nutrition', 'whatif', 'workout', 'chat'];
-const MOBILE_MORE_TABS: NavTab[] = ['weight', 'supplements', 'coaches', 'settings'];
+const MOBILE_MORE_TABS: NavTab[] = ['weight', 'supplements', 'settings'];
 
 function getHealthAiSummary(health: HealthResponse | null): {
   aiReady: boolean;

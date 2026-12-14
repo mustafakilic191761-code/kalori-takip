@@ -37,7 +37,7 @@ from app.services.auth_service import (
     set_config_value,
 )
 from app.services.nutrition_service import get_day_summary, get_profile_dict
-from app.services.rag import find_relevant_coach_refs, search_knowledge
+from app.services.rag import search_knowledge
 from app.services.web_search import search_live_sources_with_meta
 from app.services.weight_service import get_weight_analytics
 from app.services.workout_service import get_workout_detail, list_workouts
@@ -1353,52 +1353,41 @@ def _build_offline_coach_reply(
     yest_eaten = live_ctx["yesterday"]["totals_eaten"]
     weight = live_ctx["weight"]
 
+    parts: list[str] = []
     if tone == "samimi":
-        opener = f"Dostum {name}, soruna hem senin güncel rakamların hem de fizyoloji verileriyle net bir cevap vereyim:"
-        closer = "İstersen bunu bugünkü planına göre tek tek gramajına kadar da ayarlayalım!"
-    elif tone == "akademik":
-        opener = f"{name}, mevcut biyometrik ve beslenme verilerin ile kanıta dayalı spor fizyolojisi çerçevesinde değerlendirme:"
-        closer = "Daha spesifik makro veya antrenman parametresi paylaşmak istersen detaya inebiliriz."
+        parts.append(
+            f"Selam {name}, bugün şu ana kadar {today_eaten['calories']:.0f} kcal "
+            f"({today_eaten['protein_g']:.0f}g protein) aldın; hedefine {today_rem['calories']:.0f} kcal "
+            f"({today_rem['protein_g']:.0f}g protein) kaldı."
+        )
     else:
-        opener = f"Merhaba {name}, güncel verilerin ve bilimsel bilgiler ışığında cevabım:"
-        closer = "Başka bir detay veya alternatif plan istersen hemen yazabilirsin."
+        parts.append(
+            f"Merhaba {name}, bugün toplam {today_eaten['calories']:.0f} kcal "
+            f"({today_eaten['protein_g']:.0f}g protein) alındı; kalan bütçen {today_rem['calories']:.0f} kcal "
+            f"({today_rem['protein_g']:.0f}g protein)."
+        )
 
-    sections: list[str] = [opener]
-    status_line = (
-        f"**Güncel Durumun:** Bugün şu ana kadar **{today_eaten['calories']:.0f} kcal** "
-        f"(Protein: {today_eaten['protein_g']:.0f}g, Karb: {today_eaten['carbs_g']:.0f}g, Yağ: {today_eaten['fat_g']:.0f}g) aldın; "
-        f"hedefine kalan **{today_rem['calories']:.0f} kcal** (Protein kalan: {today_rem['protein_g']:.0f}g)."
-    )
+    extra_bits: list[str] = []
     if yest_eaten["calories"] > 0:
         diff_y = round(yest_eaten["calories"] - profile["target_calories"])
-        status_line += f" Dünü ise {yest_eaten['calories']:.0f} kcal ({diff_y:+d} kcal) ile kapattın."
+        extra_bits.append(f"Dünü {yest_eaten['calories']:.0f} kcal ({diff_y:+d} kcal) ile kapattın.")
     if weight.get("rolling_7d_avg") is not None:
-        status_line += f" 7 günlük tartı ortalaman **{weight['rolling_7d_avg']} kg**."
-    sections.append(status_line)
+        extra_bits.append(f"7 günlük tartı ortalaman {weight['rolling_7d_avg']} kg.")
+    if extra_bits:
+        parts.append(" ".join(extra_bits))
 
     if rag_docs:
-        rag_bullets = [
-            f"- **{doc['title']}:** {doc['summary']}\n  {doc['content'][:320]}..."
-            for doc in rag_docs[:2]
-        ]
-        sections.append("**Fizyoloji & Bilimsel Çerçeve:**\n" + "\n".join(rag_bullets))
-
-    if coach_refs:
-        coach_bullets = [
-            f"- **{c['coach_name']}** ({c['stance']}): {c['summary']}"
-            for c in coach_refs[:3]
-        ]
-        sections.append("**Türk Sporcu / Koç Ekollerinden Bakış:**\n" + "\n".join(coach_bullets))
+        doc = rag_docs[0]
+        summary = (doc.get("summary") or doc.get("content") or "")[:240].strip()
+        if summary:
+            parts.append(f"Kısa not: {summary}")
 
     if web_sources:
-        web_bullets = [
-            f"- [{w['source']}] **{w['title']}**: {w['snippet']}"
-            for w in web_sources[:3]
-        ]
-        sections.append("**Güncel Makale / Web Bulguları:**\n" + "\n".join(web_bullets))
+        top_web = web_sources[0]
+        parts.append(f"Güncel bilgi: {top_web['title']} — {top_web['snippet'][:180]}")
 
-    sections.append(closer)
-    return "\n\n".join(sections)
+    parts.append("İstersen kalan kalorine göre pratik bir öğün ya da antrenman detayı konuşalım.")
+    return "\n\n".join(parts)
 
 
 def get_positive_few_shot_examples(
@@ -1453,67 +1442,36 @@ def get_positive_few_shot_examples(
     return examples
 
 
-_COACH_NAME_PHRASES: tuple[str, ...] = (
-    "agirsaglam",
-    "furkan kaya",
-    "ege fitness",
-    "guray aydin",
-    "dr guray",
-    "berkay turkkan",
-    "savas cebeci",
-    "gokalaf",
-    "serdar aktolga",
-    "tuna tavus",
-    "cenk kocak",
-    "baris okan",
-    "belovacikli",
-    "sahan yagci",
-    "sahan aydin",
-    "tunahan guler",
-)
-
-_COACH_EXPLICIT_RE = re.compile(
+_RAG_TRIGGER_RE = re.compile(
     r"\b("
-    r"koc|koclar|koclarin|kocun|influencer|felsefe|felsefesi|ekol|ekolu|ekoller|"
-    r"gorus|gorusu|gorusleri|karsilastir|karsilastirma|"
-    r"guray|berkay|cebeci|aktolga|kocak|tunahan"
+    r"mekanizma|mekanizmasi|fizyoloji|fizyolojik|bilimsel|makale|arastirma|calisma|"
+    r"kortizol|glikojen|lipoliz|insulin|aldosteron|mtor|hormon|metabolik|metabolizma|"
+    r"kreatin|kafein|egcg|beta\s*alanin|sitrulin|magnezyum|omega|cinko|b12|demir|"
+    r"supplement|takviye|doz|dozaj|dozu|dozaji|emilim|biyoyararlanim|elektrolit|"
+    r"protein\s*sentezi|losin|d\s*vitamini|c\s*vitamini"
     r")\b"
 )
 
-_COACH_OPINION_PHRASES: tuple[str, ...] = (
-    "kim ne diyor",
-    "ne diyor",
-    "hakkinda ne",
-)
-
-NATURAL_NON_CONDITIONING_RULE = (
-    "DOĞALLIK & ŞARTLANMAMA KURALI: Aşağıdaki bilimsel bilgi bankası (RAG) yalnızca arka plan referansıdır. "
-    "Kullanıcı açıkça bilimsel mekanizma, makale veya çalışma sormadıkça literatür/ISSN/çalışma adı dökme. "
-    "Kullanıcı özellikle sormadıkça hiçbir koç veya influencer adı anma. "
-    "Her cevaba robotik şablon başlıklar ya da zorunlu kreatin/su/koç hatırlatmaları ekleme; "
-    "insan gibi doğal, doğrudan soruya odaklı ve pratik konuş."
+PLAIN_CHAT_RULE = (
+    "DÜZ & DOĞAL SOHBET KURALI: Düz, doğal, sade Türkçe sohbet et. "
+    "Kısa soruya 2–4 cümle net cevap ver; sadece kullanıcı detaylı liste veya program isterse uzat. "
+    "Makale, kaynak, koç/influencer adı, ders kitabı anlatımı veya gereksiz başlık/madde yığını yapma — "
+    "samimi, akıllı bir arkadaş/koç gibi düz konuş."
 )
 
 MEAL_SUGGESTION_RULE = (
-    "ÖĞÜN ÖNERİSİ KURALI: Kullanıcı yemek veya öğün önerisi istediğinde sadece 'tavuk göğsü + pilav' klişesine saplanma. "
-    "Kullanıcının kalan kalori ve P/K/Y makrolarına uyan, Türkiye'de kolay bulunan, lezzetli ve çeşitli 3 farklı pratik alternatif sun: "
-    "(1) Evde hızlı (10 dk), (2) Dışarıdan / esnaf lokantası / marketten pratik, (3) Alternatif / hafif seçenek. "
-    "Her seçenekte net gramaj veya porsiyon ile yaklaşık kcal ve P/K/Y dağılımını yaz."
+    "ÖĞÜN ÖNERİSİ: Yemek/öğün sorulursa kalan kalori ve P/K/Y makrolarına uyan, "
+    "Türkiye'de kolay bulunan, iştah açıcı 3 pratik seçenek ver "
+    "(evde hızlı, dışarıdan/marketten, hafif alternatif) ve gramaj + yaklaşık kcal/P/K/Y yaz."
 )
 
 
-def _should_include_coach_refs(message_text: str) -> bool:
-    """Return True ONLY when user explicitly mentions a coach/influencer or asks for coach opinions."""
+def _should_include_rag_note(message_text: str) -> bool:
+    """Return True ONLY when user explicitly asks about physiology/mechanism or supplement dosage."""
     q = normalize_tr(message_text or "")
     if not q:
         return False
-    if any(p in q for p in _COACH_NAME_PHRASES):
-        return True
-    if any(p in q for p in _COACH_OPINION_PHRASES):
-        return True
-    if _COACH_EXPLICIT_RE.search(q):
-        return True
-    return False
+    return bool(_RAG_TRIGGER_RE.search(q))
 
 
 def _compose_system_prompt(
@@ -1531,16 +1489,11 @@ def _compose_system_prompt(
     user_name = live_ctx["profile"].get("name") or "Kullanıcı"
 
     parts = [
-        f"Sen {user_name} için kişisel yapay zeka beslenme, kilo yönetimi, antrenman ve insan fizyolojisi koçusun.",
+        f"Sen {user_name} için kişisel beslenme, kilo yönetimi ve antrenman koçusun.",
         STRICT_LANGUAGE_RULE,
-        (
-            "Soru basit veya tek bir rakamla çözülebiliyorsa kısa ve öz; fizyoloji, beslenme stratejisi "
-            "veya antrenman planlaması gibi kapsamlı konularda ise detaylı, yapılandırılmış ve somut "
-            "açıklamalarla cevap ver. Tüm cümleleri her zaman eksiksiz ve tam bitir."
-        ),
-        tone_instr,
-        NATURAL_NON_CONDITIONING_RULE,
+        PLAIN_CHAT_RULE,
         MEAL_SUGGESTION_RULE,
+        tone_instr,
     ]
     if persona_extra:
         parts.append(f"EK KİŞİLİK NOTU: {persona_extra}")
@@ -1550,29 +1503,22 @@ def _compose_system_prompt(
     parts.append("=== KULLANICININ CANLI VERİLERİ ===\n" + live_ctx["context_text"])
 
     if rag_docs:
-        rag_text = "\n\n".join(
-            f"[{d['title']} | Kaynak: {d['source_ref']}]\nÖzet: {d['summary']}\nDetay: {d['content'][:1500]}"
-            for d in rag_docs[:3]
-        )
-        parts.append("=== BİLİMSEL FİZYOLOJİ BİLGİ BANKASI (RAG) ===\n" + rag_text)
-
-    if coach_refs:
-        coach_text = "\n".join(
-            f"- {c['coach_name']} ({c['school']} | {c['stance']}): {c['summary']} {c['detail'][:600]}"
-            for c in coach_refs[:3]
-        )
-        parts.append("=== İLGİLİ TÜRK SPORCU & KOÇ GÖRÜŞLERİ ===\n" + coach_text)
+        top_doc = rag_docs[0]
+        summary = (top_doc.get("summary") or "").strip()
+        snippet = (top_doc.get("content") or "").strip()[:400]
+        rag_note = f"{top_doc.get('title', 'Not')}: {summary}\n{snippet}".strip()
+        parts.append("=== KISA ARKA PLAN NOTU ===\n" + rag_note)
 
     if web_sources:
         web_text = "\n".join(
-            f"- [{w['source']}] {w['title']}: {w['snippet'][:200]}"
-            for w in web_sources[:3]
+            f"- {w['title']}: {w['snippet'][:180]}"
+            for w in web_sources[:2]
         )
-        parts.append("=== CANLI WEB / PUBMED MAKALE SONUÇLARI ===\n" + web_text)
+        parts.append("=== GÜNCEL WEB NOTU ===\n" + web_text)
 
     if few_shot_examples:
         ex_blocks = [
-            f"Örnek {idx}:\nKullanıcı: {ex['user']}\nİdeal Koç Yanıtı: {ex['assistant']}"
+            f"Örnek {idx}:\nKullanıcı: {ex['user']}\nYanıt: {ex['assistant']}"
             for idx, ex in enumerate(few_shot_examples[:3], start=1)
         ]
         parts.append("=== Örnek İdeal Yanıt Tarzı ===\n" + "\n\n".join(ex_blocks))
@@ -1694,12 +1640,12 @@ def send_chat_message(user: dict[str, Any], payload: dict[str, Any]) -> dict[str
         user_msg_dict = _format_message_row(user_msg_row)
 
         memory_updates = extract_and_save_memories(conn, user_id, message_text)
-        rag_docs = search_knowledge(conn, message_text, limit=3)
-        coach_refs = (
-            find_relevant_coach_refs(conn, message_text, limit=3)
-            if _should_include_coach_refs(message_text)
+        rag_docs = (
+            search_knowledge(conn, message_text, limit=1)
+            if _should_include_rag_note(message_text)
             else []
         )
+        coach_refs: list[dict[str, Any]] = []
         live_ctx = build_live_user_context(conn, user_id, workout_id=workout_id)
         few_shot_examples = get_positive_few_shot_examples(conn, user_id, limit=3)
 

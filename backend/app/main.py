@@ -21,7 +21,6 @@ from app.routers import (
     auth,
     backup,
     chat_ai,
-    coaches,
     foods,
     health,
     notifications,
@@ -108,7 +107,6 @@ app.include_router(nutrition.router)
 app.include_router(whatif.router)
 app.include_router(weight.router)
 app.include_router(workouts.router)
-app.include_router(coaches.router)
 app.include_router(chat_ai.router)
 app.include_router(supplements.router)
 app.include_router(notifications.router)

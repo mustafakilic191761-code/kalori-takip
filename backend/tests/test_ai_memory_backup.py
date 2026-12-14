@@ -35,11 +35,11 @@ def test_chat_memory_offline_fallback_feedback_and_lora_export(
         },
     )
 
-    # Send message that triggers RAG (fasted cardio), explicit coach_refs, and auto-memory extraction!
+    # Send message that triggers compact RAG (mechanism) + auto-memory extraction; coach_refs always []
     resp = client.post(
         "/api/chat/send",
         json={
-            "message": "Sabah aç karnına kardiyo yapmayı seviyorum, su tutumuna da çok hassasım. Aç kardiyo kas kaybı yapar mı, Türk koçlar bu konuda ne diyor?",
+            "message": "Sabah aç karnına kardiyo yapmayı seviyorum, su tutumuna da çok hassasım. Aç kardiyo mekanizması kas kaybı yapar mı?",
             "use_web_search": False,
             "context_mode": "general",
         },
@@ -51,8 +51,8 @@ def test_chat_memory_offline_fallback_feedback_and_lora_export(
     assert asst["role"] == "assistant"
     assert asst["model_used"] == "offline-rag"
     assert len(asst["content"]) > 80
-    assert len(asst["rag_sources"]) >= 1
-    assert len(asst["coach_refs"]) >= 1
+    assert len(asst["rag_sources"]) == 1
+    assert asst["coach_refs"] == []
     assert len(asst["memory_updates"]) >= 1
 
     # Verify memory persisted in /api/memory
